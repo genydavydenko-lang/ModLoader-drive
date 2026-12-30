@@ -28,7 +28,7 @@ public static class PlaywrightPageFetcher
         var challengeMarkers = new[]
         {
             "cf-challenge", "challenge-platform", "Just a moment",
-            "Attention Required! | Cloudflare", "captcha", "cf-turnstile",
+            "Attention Required! | Cloudflare", "cf-turnstile",
             "verify you are human", "blocked by Cloudflare"
         };
 
