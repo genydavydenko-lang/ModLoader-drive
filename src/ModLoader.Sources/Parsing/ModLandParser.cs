@@ -42,7 +42,7 @@ public static partial class ModLandParser
             var url = HtmlHelpers.ResolveUrl(pageUri, anchor.GetAttribute("href"));
             if (url is null || !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
                 !uri.Host.EndsWith("modland.net", StringComparison.OrdinalIgnoreCase) ||
-                !TryGetItemId(uri, out var externalId) || !seen.Add(uri.GetLeftPart(UriPartial.Path)))
+                !TryGetItemId(uri, out var externalId) || seen.Contains(uri.GetLeftPart(UriPartial.Path)))
             {
                 continue;
             }
@@ -58,6 +58,8 @@ public static partial class ModLandParser
             {
                 continue;
             }
+
+            seen.Add(uri.GetLeftPart(UriPartial.Path));
 
             var imageHref = image?.GetAttribute("data-src") ??
                             image?.GetAttribute("data-original") ??
@@ -135,8 +137,8 @@ public static partial class ModLandParser
 
         // Some ModLand item URLs use a slug rather than a numeric ID.
         // Keep the slug as a stable source-local key instead of dropping the item.
-        var looksLikeItem = tail.Contains('-', StringComparison.Ordinal) ||
-                            tail.Contains('_', StringComparison.Ordinal) ||
+        var looksLikeItem = tail.Contains('-') ||
+                            tail.Contains('_') ||
                             Path.HasExtension(tail);
         if (!looksLikeItem)
         {
