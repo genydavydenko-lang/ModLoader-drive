@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>ModLoader.Settings</RootNamespace>
+    <AssemblyName>ModLoader.Settings</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ModLoader.Core\ModLoader.Core.csproj" />
+    <ProjectReference Include="..\ModLoader.Database\ModLoader.Database.csproj" />
+  </ItemGroup>
+</Project>
