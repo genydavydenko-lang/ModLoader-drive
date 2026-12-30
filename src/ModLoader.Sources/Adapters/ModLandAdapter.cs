@@ -1,5 +1,6 @@
 using ModLoader.Automation;
 using ModLoader.Core.Models;
+using ModLoader.Sources.Http;
 using ModLoader.Sources.Parsing;
 
 namespace ModLoader.Sources.Adapters;
