@@ -35,8 +35,10 @@ public partial class CatalogPage : UserControl
             return;
         }
 
-        if (e.ExtentHeightChange == 0 && _scrollViewer.ScrollableHeight > 0 &&
-            _scrollViewer.VerticalOffset >= _scrollViewer.ScrollableHeight - 500)
+        // Trigger prefetch even when the first page is shorter than the viewport.
+        // The previous ScrollableHeight > 0 guard made the next page unreachable
+        // whenever the initial result set did not fill the list.
+        if (_scrollViewer.VerticalOffset >= Math.Max(0, _scrollViewer.ScrollableHeight - 500))
         {
             _ = vm.LoadMoreAsync();
         }
