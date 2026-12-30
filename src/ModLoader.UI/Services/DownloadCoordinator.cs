@@ -116,11 +116,8 @@ public sealed class DownloadCoordinator
             FileNameHint = info.FileNameHint ?? working.Title
         };
 
-        // The "Download" button opens a separate window of the external browser.
-        if (openExternalWindow)
-        {
-            _browser.OpenNewWindow(startUrl);
-        }
+        // Download processing is performed in the dedicated Playwright Chromium window.
+        // Do not launch the user's default browser as a second, unrelated window.
 
         var request = new DownloadRequest
         {
