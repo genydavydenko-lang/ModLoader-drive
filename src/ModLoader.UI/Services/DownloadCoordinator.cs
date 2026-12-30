@@ -180,19 +180,6 @@ public sealed class DownloadCoordinator
         {
             throw;
         }
-        catch (PlaywrightBrowserUnavailableException)
-        {
-            // No Edge/Chrome/Chromium for automation: process the page over HTTP instead.
-            progress?.Report(new DownloadAutomationStatus
-            {
-                Status = DownloadStatus.ProcessingPage,
-                Message = "Браузер автоматизации недоступен. Обработка страницы через HTTP…"
-            });
-
-            var fallback = new HttpDownloadResolver();
-            var outcome = await fallback.ResolveAsync(automationRequest, progress, cancellationToken);
-            return Map(outcome);
-        }
         catch (Exception ex)
         {
             return new DownloadResolveResult
