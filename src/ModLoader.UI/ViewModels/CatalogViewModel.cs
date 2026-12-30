@@ -495,6 +495,10 @@ public sealed class CatalogViewModel : ObservableObject, IPageViewModel
             var cached = await _catalog.QueryAsync(BuildQuery(), token);
             var existingKeys = new HashSet<string>(Items.Select(i => i.Item.Key), StringComparer.OrdinalIgnoreCase);
             var added = 0;
+
+            // Add each new key exactly once. The previous implementation pre-filled the
+            // set in a counting pass and then tried to add the same keys again, so every
+            // newly fetched card was rejected by the second pass.
             foreach (var item in cached.Items)
             {
                 if (!existingKeys.Add(item.Key))
@@ -502,24 +506,10 @@ public sealed class CatalogViewModel : ObservableObject, IPageViewModel
                     continue;
                 }
 
-                // New items go to the top according to the current sort: re-apply the full ordered list.
+                var card = new ModCardViewModel(item, SourceName(item.SourceId), _images);
+                Items.Add(card);
+                _ = card.EnsureImageAsync();
                 added++;
-            }
-
-            if (added > 0)
-            {
-                // Append only new cards: the scroll position and already visible cards stay in place.
-                foreach (var item in cached.Items)
-                {
-                    if (!existingKeys.Add(item.Key))
-                    {
-                        continue;
-                    }
-
-                    var card = new ModCardViewModel(item, SourceName(item.SourceId), _images);
-                    Items.Add(card);
-                    _ = card.EnsureImageAsync();
-                }
             }
 
             UpdateFilterCounts(cached.CountBySource, cached.TotalCached);
