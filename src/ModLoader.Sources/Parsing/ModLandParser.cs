@@ -3,19 +3,19 @@ using ModLoader.Core.Models;
 
 namespace ModLoader.Sources.Parsing;
 
-/// <summary>
-/// Parser for modland.net.
-/// IMPORTANT: the site answers this project's build environment with "access blocked by Cloudflare firewall",
-/// so the markup below could not be verified against a live page. The parser uses a conservative
-/// link-based heuristic and skips anything it cannot classify. Refine the selectors once a real
-/// page of modland.net is available (see docs/ARCHITECTURE.md, section "ModLand").
-/// </summary>
+/// <summary>Parser for ModLand's BeamNG catalogue and detail pages.</summary>
 public static partial class ModLandParser
 {
     public const string SourceId = "modland";
 
-    [GeneratedRegex(@"/beamng\.drive-mods/(?:[a-z0-9\-]+/)*(\d+)[-_][^/?#]+\.html?$", RegexOptions.IgnoreCase)]
-    private static partial Regex ItemUrlRegex();
+    private static readonly HashSet<string> NonItemSegments = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "search", "page", "category", "categories", "tag", "tags", "author", "authors",
+        "download", "login", "register", "contact", "about", "privacy", "terms"
+    };
+
+    [GeneratedRegex(@"(?:^|/)(\d+)[-_][^/]+(?:\.html?)?$", RegexOptions.IgnoreCase)]
+    private static partial Regex NumericItemIdRegex();
 
     [GeneratedRegex(@"(?:[?&]page=|/page/)(\d+)", RegexOptions.IgnoreCase)]
     private static partial Regex PageRegex();
@@ -40,52 +40,47 @@ public static partial class ModLandParser
         foreach (var anchor in doc.QuerySelectorAll("a[href]"))
         {
             var url = HtmlHelpers.ResolveUrl(pageUri, anchor.GetAttribute("href"));
-            if (url is null)
+            if (url is null || !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+                !uri.Host.EndsWith("modland.net", StringComparison.OrdinalIgnoreCase) ||
+                !TryGetItemId(uri, out var externalId) || !seen.Add(uri.GetLeftPart(UriPartial.Path)))
             {
                 continue;
             }
 
-            var uri = new Uri(url);
-            if (!uri.Host.Contains("modland.net", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var itemMatch = ItemUrlRegex().Match(uri.AbsolutePath);
-            if (!itemMatch.Success || seen.Contains(url))
-            {
-                continue;
-            }
-
-            // The card is the closest block that contains the picture or the short text.
-            var card = anchor.Closest("article, li, .mod-item, .item, .short, div") ?? anchor;
+            var card = anchor.Closest("article, li, .mod-item, .item, .short, .mod, .file, div") ?? anchor;
+            var image = anchor.QuerySelector("img") ?? card.QuerySelector("img");
             var title = HtmlHelpers.Normalize(
                 HtmlHelpers.NullIfEmpty(anchor.TextContent) ??
-                HtmlHelpers.NullIfEmpty(anchor.QuerySelector("img")?.GetAttribute("alt")));
+                HtmlHelpers.NullIfEmpty(card.QuerySelector(".title, .name, h2, h3")?.TextContent) ??
+                HtmlHelpers.NullIfEmpty(image?.GetAttribute("alt")));
+
             if (title.Length < 3)
             {
                 continue;
             }
 
-            seen.Add(url);
+            var imageHref = image?.GetAttribute("data-src") ??
+                            image?.GetAttribute("data-original") ??
+                            image?.GetAttribute("data-lazy-src") ??
+                            image?.GetAttribute("src");
 
-            var image = anchor.QuerySelector("img") ?? card.QuerySelector("img");
-            var imageHref = image?.GetAttribute("src") ?? image?.GetAttribute("data-src") ?? image?.GetAttribute("data-original");
             var description = HtmlHelpers.Normalize(
-                card.QuerySelector(".description, .short-text, p")?.TextContent);
+                card.QuerySelector(".description, .short-text, .excerpt, .summary, p")?.TextContent);
             if (description.Equals(title, StringComparison.OrdinalIgnoreCase))
             {
                 description = string.Empty;
             }
 
-            var author = HtmlHelpers.StripLabel(card.QuerySelector(".author, .autor")?.TextContent, "Автор");
+            var author = HtmlHelpers.StripLabel(
+                card.QuerySelector(".author, .autor, [class*='author'], [class*='user']")?.TextContent,
+                "Автор");
 
             items.Add(new ModItem
             {
                 SourceId = SourceId,
-                ExternalId = itemMatch.Groups[1].Value,
+                ExternalId = externalId,
                 Title = title,
-                Url = url,
+                Url = uri.GetLeftPart(UriPartial.Path),
                 ImageUrl = HtmlHelpers.ResolveUrl(pageUri, imageHref),
                 Description = HtmlHelpers.NullIfEmpty(description),
                 Author = author,
@@ -93,39 +88,86 @@ public static partial class ModLandParser
             });
         }
 
-        if (doc.QuerySelector("a[rel='next'], link[rel='next']") is not null)
+        var hasNext = doc.QuerySelector("a[rel='next'], link[rel='next'], a.next, .pagination a.next, .pager a.next") is not null;
+        if (!hasNext)
         {
-            return new CatalogPage(items, true);
+            var currentPageMatch = PageRegex().Match(pageUri.ToString());
+            var currentPage = currentPageMatch.Success && int.TryParse(currentPageMatch.Groups[1].Value, out var parsed) ? parsed : 1;
+            hasNext = doc.QuerySelectorAll(".pagination a[href], .pager a[href], a[href*='page='], a[href*='/page/']")
+                .Select(a => HtmlHelpers.ResolveUrl(pageUri, a.GetAttribute("href")))
+                .Where(h => h is not null)
+                .Select(h => PageRegex().Match(h!))
+                .Any(m => m.Success && int.TryParse(m.Groups[1].Value, out var p) && p > currentPage);
         }
 
-        var currentPageMatch = PageRegex().Match(pageUri.ToString());
-        var currentPage = currentPageMatch.Success && int.TryParse(currentPageMatch.Groups[1].Value, out var parsed) ? parsed : 1;
-        var hasNext = doc.QuerySelectorAll("a[href]")
-            .Select(a => HtmlHelpers.ResolveUrl(pageUri, a.GetAttribute("href")))
-            .Where(h => h is not null)
-            .Select(h => PageRegex().Match(h!))
-            .Any(m => m.Success && int.TryParse(m.Groups[1].Value, out var p) && p > currentPage);
-
         return new CatalogPage(items, hasNext);
+    }
+
+    private static bool TryGetItemId(Uri uri, out string externalId)
+    {
+        externalId = string.Empty;
+        var path = uri.AbsolutePath.Trim('/');
+        const string prefix = "beamng.drive-mods/";
+        if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length < 2 || segments.Any(NonItemSegments.Contains))
+        {
+            return false;
+        }
+
+        var tail = segments[^1];
+        var slug = Path.GetFileNameWithoutExtension(tail);
+        if (string.IsNullOrWhiteSpace(slug) || slug.Length < 3 || NonItemSegments.Contains(slug))
+        {
+            return false;
+        }
+
+        var numeric = NumericItemIdRegex().Match(uri.AbsolutePath);
+        if (numeric.Success)
+        {
+            externalId = numeric.Groups[1].Value;
+            return true;
+        }
+
+        // Some ModLand item URLs use a slug rather than a numeric ID.
+        // Keep the slug as a stable source-local key instead of dropping the item.
+        var looksLikeItem = tail.Contains('-', StringComparison.Ordinal) ||
+                            tail.Contains('_', StringComparison.Ordinal) ||
+                            Path.HasExtension(tail);
+        if (!looksLikeItem)
+        {
+            return false;
+        }
+
+        externalId = slug.ToLowerInvariant();
+        return true;
     }
 
     public static ModPageDetails ParseDetails(string html)
     {
         var doc = HtmlDocumentFactory.Parse(html);
-        var downloadElement =
-            doc.QuerySelector("a[href*='download'], a[href*='/go/'], a.download, .download a");
-        var download = HtmlHelpers.ResolveUrl(new Uri("https://www.modland.net/"), downloadElement?.GetAttribute("href"));
-        var author = HtmlHelpers.StripLabel(doc.QuerySelector(".author, .autor")?.TextContent, "Автор");
+        var downloadElement = doc.QuerySelector(
+            "a[href*='download'], a[href*='/go/'], a.download, .download a, a[class*='download'], button[data-href]");
+        var downloadHref = downloadElement?.GetAttribute("href") ?? downloadElement?.GetAttribute("data-href");
+        var download = HtmlHelpers.ResolveUrl(new Uri("https://www.modland.net/"), downloadHref);
+        var author = HtmlHelpers.StripLabel(
+            doc.QuerySelector(".author, .autor, [class*='author'], [class*='user']")?.TextContent,
+            "Автор");
 
         var description = HtmlHelpers.Normalize(
-            doc.QuerySelector(".description, .full-text, .file-description, article p")?.TextContent);
+            doc.QuerySelector(".description, .full-text, .file-description, .mod-description, article p")?.TextContent);
 
         return new ModPageDetails
         {
             Author = author,
             DownloadUrl = download,
             Description = HtmlHelpers.NullIfEmpty(description),
-            Category = HtmlHelpers.NullIfEmpty(HtmlHelpers.Normalize(doc.QuerySelector(".category a, .breadcrumbs a:last-child")?.TextContent)),
+            Category = HtmlHelpers.NullIfEmpty(HtmlHelpers.Normalize(
+                doc.QuerySelector(".category a, .breadcrumbs a:last-child, nav[aria-label='breadcrumb'] a:last-child")?.TextContent)),
             PublishedAt = HtmlHelpers.ExtractPublishedAt(doc),
             Tags = HtmlHelpers.ExtractTags(doc),
             GalleryUrls = HtmlHelpers.ExtractGalleryImages(new Uri("https://www.modland.net/"), doc.Body)
