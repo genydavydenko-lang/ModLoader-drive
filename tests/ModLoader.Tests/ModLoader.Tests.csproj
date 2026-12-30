@@ -19,6 +19,8 @@
     <ProjectReference Include="..\..\src\ModLoader.Settings\ModLoader.Settings.csproj" />
     <ProjectReference Include="..\..\src\ModLoader.Browser\ModLoader.Browser.csproj" />
     <ProjectReference Include="..\..\src\ModLoader.GameDetection\ModLoader.GameDetection.csproj" />
+    <ProjectReference Include="..\..\src\ModLoader.Automation\ModLoader.Automation.csproj" />
+    <ProjectReference Include="..\..\src\ModLoader.Downloads\ModLoader.Downloads.csproj" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Fixtures\**\*" CopyToOutputDirectory="PreserveNewest" />

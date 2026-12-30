@@ -90,11 +90,18 @@ public static partial class STModsParser
         var author = HtmlHelpers.Normalize(doc.QuerySelector("a[href^='/author/']")?.TextContent);
         var description = HtmlHelpers.Normalize(doc.QuerySelector(".card-description")?.TextContent);
 
+        var fullDescription = HtmlHelpers.Normalize(
+            doc.QuerySelector(".mod-description, .full-description, .card-description, .description")?.TextContent);
+
         return new ModPageDetails
         {
             Author = HtmlHelpers.NullIfEmpty(author),
             DownloadUrl = download,
-            Description = HtmlHelpers.NullIfEmpty(description)
+            Description = HtmlHelpers.NullIfEmpty(fullDescription.Length > description.Length ? fullDescription : description),
+            Category = HtmlHelpers.NullIfEmpty(HtmlHelpers.Normalize(doc.QuerySelector(".breadcrumbs a:last-child, .category a")?.TextContent)),
+            PublishedAt = HtmlHelpers.ExtractPublishedAt(doc),
+            Tags = HtmlHelpers.ExtractTags(doc),
+            GalleryUrls = HtmlHelpers.ExtractGalleryImages(SiteRoot, doc.Body)
         };
     }
 

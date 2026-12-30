@@ -97,13 +97,16 @@ public sealed class SettingsService : ISettingsService
         new()
         {
             GamePath = source.GamePath,
+            ModsPath = source.ModsPath,
             SourceEnabled = new Dictionary<string, bool>(source.SourceEnabled, StringComparer.OrdinalIgnoreCase),
-            CatalogPagesPerSource = source.CatalogPagesPerSource
+            CatalogPagesPerSource = source.CatalogPagesPerSource,
+            MaxParallelDownloads = source.MaxParallelDownloads
         };
 
     private static AppSettings Normalize(AppSettings settings)
     {
         settings.GamePath = string.IsNullOrWhiteSpace(settings.GamePath) ? null : settings.GamePath.Trim();
+        settings.ModsPath = string.IsNullOrWhiteSpace(settings.ModsPath) ? null : settings.ModsPath.Trim();
         settings.SourceEnabled = settings.SourceEnabled is null
             ? new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
             : new Dictionary<string, bool>(settings.SourceEnabled, StringComparer.OrdinalIgnoreCase);
@@ -111,6 +114,10 @@ public sealed class SettingsService : ISettingsService
             settings.CatalogPagesPerSource <= 0 ? AppSettings.DefaultCatalogPagesPerSource : settings.CatalogPagesPerSource,
             1,
             AppSettings.MaxCatalogPagesPerSource);
+        settings.MaxParallelDownloads = Math.Clamp(
+            settings.MaxParallelDownloads <= 0 ? AppSettings.DefaultMaxParallelDownloads : settings.MaxParallelDownloads,
+            1,
+            AppSettings.MaxParallelDownloadsLimit);
         return settings;
     }
 }

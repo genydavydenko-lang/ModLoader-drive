@@ -1,13 +1,15 @@
 using System.Diagnostics;
 using ModLoader.Core.Abstractions;
 using ModLoader.Core.Models;
+using ModLoader.Core.Search;
 using ModLoader.Sources.Http;
 
 namespace ModLoader.Sources.Adapters;
 
 /// <summary>
-/// Base class of all source adapters. It owns the HTTP call, error classification
-/// and cancellation handling, so each adapter only contains site-specific code.
+/// Base class of all source adapters. It owns the HTTP call, error classification,
+/// cancellation handling, default search and download info, so each adapter only
+/// contains site-specific code.
 /// </summary>
 public abstract class SourceAdapterBase : IModSource
 {
@@ -91,6 +93,84 @@ public abstract class SourceAdapterBase : IModSource
         }
     }
 
+    /// <summary>
+    /// Default remote search: reads the first catalog page and ranks it with the smart matcher.
+    /// Sites with a dedicated search URL can override this method.
+    /// </summary>
+    public virtual async Task<SourceSearchResult> SearchAsync(string query, int limit = 30, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            return new SourceSearchResult { SourceId = Definition.Id, Success = true, Supported = true, Items = Array.Empty<ModItem>() };
+        }
+
+        try
+        {
+            var page = await FetchCatalogAsync(1, cancellationToken).ConfigureAwait(false);
+            if (!page.Success)
+            {
+                return new SourceSearchResult
+                {
+                    SourceId = Definition.Id,
+                    Success = false,
+                    Supported = true,
+                    Message = page.Message,
+                    Items = Array.Empty<ModItem>()
+                };
+            }
+
+            var ranked = SmartMatcher.Rank(page.Items, query, limit).Select(s => s.Item).ToList();
+            return new SourceSearchResult
+            {
+                SourceId = Definition.Id,
+                Success = true,
+                Supported = true,
+                Message = ranked.Count == 0 ? "На первой странице сайта совпадений нет." : null,
+                Items = ranked
+            };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return new SourceSearchResult
+            {
+                SourceId = Definition.Id,
+                Success = false,
+                Supported = true,
+                Message = ex.Message,
+                Items = Array.Empty<ModItem>()
+            };
+        }
+    }
+
+    /// <summary>Per-source download entry point. Direct file links are reported as such.</summary>
+    public virtual SourceDownloadInfo GetDownloadInfo(ModItem item)
+    {
+        var startUrl = item.EffectiveDownloadUrl;
+        return new SourceDownloadInfo
+        {
+            SourceId = Definition.Id,
+            StartUrl = startUrl,
+            PageUrl = item.Url,
+            IsDirectFile = SourceHttpClientFactory.IsDirectFileUrl(startUrl),
+            FileNameHint = FileNameFromUrl(startUrl) ?? FileNameFromUrl(item.Url)
+        };
+    }
+
+    protected static string? FileNameFromUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            return null;
+        }
+
+        var name = Path.GetFileName(uri.LocalPath);
+        return string.IsNullOrWhiteSpace(name) ? null : Uri.UnescapeDataString(name);
+    }
+
     protected abstract Task<SourceFetchResult> FetchCatalogCoreAsync(int page, CancellationToken cancellationToken);
 
     protected abstract Task<ModItem> EnrichCoreAsync(ModItem item, CancellationToken cancellationToken);
@@ -104,21 +184,26 @@ public abstract class SourceAdapterBase : IModSource
 
         if (!response.IsSuccessStatusCode)
         {
-            if (BlockDetection.IsBlocked(status, body))
+            var kind = BlockDetection.Classify(status, body);
+            if (kind is DiagnosticErrorKind.Cloudflare or DiagnosticErrorKind.Captcha or DiagnosticErrorKind.Http403 or DiagnosticErrorKind.Http429)
             {
-                throw new SourceRequestException(
-                    SourceHealth.Blocked,
-                    $"Сайт отклонил автоматический запрос (HTTP {status}). Доступ ограничен защитой сайта; откройте сайт в браузере.");
+                var health = kind is DiagnosticErrorKind.Http429 or DiagnosticErrorKind.Http403 ? SourceHealth.Blocked : SourceHealth.Blocked;
+                var message = kind is DiagnosticErrorKind.Http403 or DiagnosticErrorKind.Http429
+                    ? $"Сайт отклонил автоматический запрос (HTTP {status}). {BlockDetection.Describe(kind)} Откройте сайт в браузере."
+                    : $"Сайт вернул страницу проверки браузера (HTTP {status}, CAPTCHA/Cloudflare). Автоматический доступ остановлен.";
+                throw new SourceRequestException(health, message, errorKind: kind);
             }
 
-            throw new SourceRequestException(SourceHealth.Error, $"Сайт вернул ошибку HTTP {status}.");
+            throw new SourceRequestException(SourceHealth.Error, $"Сайт вернул ошибку HTTP {status}.", errorKind: DiagnosticErrorKind.HttpError);
         }
 
-        if (BlockDetection.IsBlocked(status, body))
+        var blockedKind = BlockDetection.Classify(status, body);
+        if (blockedKind is DiagnosticErrorKind.Cloudflare or DiagnosticErrorKind.Captcha)
         {
             throw new SourceRequestException(
                 SourceHealth.Blocked,
-                "Сайт вернул страницу проверки браузера (CAPTCHA/Cloudflare). Автоматический доступ остановлен.");
+                BlockDetection.Describe(blockedKind) + " Автоматический доступ остановлен.",
+                errorKind: blockedKind);
         }
 
         return body;

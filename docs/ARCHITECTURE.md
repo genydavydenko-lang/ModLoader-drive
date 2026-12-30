@@ -124,3 +124,20 @@ Playwright в V0.0.1 не используется: все четыре исто
 - Установщик и менеджер модов (V0.0.3–V0.0.4): `IModSource.EnrichAsync` и `ModItem.DownloadUrl` дают точке входа данные о моде; путь к игре уже определяется и хранится.
 - Коллекции (V0.0.5): новая таблица в `ModLoader.Database` + сервис; каталог не меняется.
 - Расширение источников: `config/sources.json` + адаптер + регистрация в `SourceAdapterFactory`.
+
+## 10. Изменения V0.0.2
+
+Новые модули:
+
+- `ModLoader.Automation`: `DownloadPageAnalyzer` (чистый анализ HTML/URL: тип страницы, кнопки, таймеры, CAPTCHA/Cloudflare, реклама), `DownloadAutomationEngine` (конечный автомат поверх `IDownloadPageDriver`), `PlaywrightDownloadDriver` (реальный браузер, каналы msedge/chrome/Chromium), `HttpDownloadResolver` (запасной HTTP-режим). Зависит только от `Core` и AngleSharp/Playwright.
+- `ModLoader.Downloads`: `DownloadManager` — очередь с динамическим лимитом параллельности, разрешение ссылки через `DownloadResolver`, потоковая загрузка в папку `mods`, прогресс/скорость/ETA, пауза с HTTP Range, отмена, повтор, защита от HTML вместо файла, уникальные имена при существующих файлах. Зависит от `Core` и `Automation` (анализатор типов ответа).
+
+Изменения существующих модулей:
+
+- `Core`: `BeamNgPaths`, `ModsFolderCheck`, `IBeamNgPathResolver`, `IUserPromptService`, `DownloadRequest/Resolution/Progress`, `SourceDiagnosticReport`, `ModDetails`, теги/галерея в `ModItem`, `SearchNormalizer`/`SmartMatcher`, новые поля `AppSettings` (`ModsPath`, `MaxParallelDownloads`), `SourceState.LoadedPages/HasMorePages`, `ICatalogRepository.UpsertManyAsync`, `IModSource.SearchAsync/GetDownloadInfo`.
+- `GameDetection`: `BeamNgPathResolver` — чтение `%LOCALAPPDATA%\BeamNG\BeamNG.drive.ini` (`userFolder`), относительные пути от папки INI, стандартный путь, ручной override, создание и проверка `mods`.
+- `Sources`: диагностика (`SourceDiagnosticsService`), классификация ошибок (`DiagnosticErrorKind`), расширенные `ParseDetails` (описание, категория, дата, теги, галерея), очистка cookies по домену (`SourceHttpClientFactory.ClearCookiesForDomain`), поиск по первой странице через `SmartMatcher`.
+- `Catalog`: `LoadNextPagesAsync` (инкрементальная пагинация, upsert, сохранение курсора в `source_state`), `SearchAsync` (параллельный поиск по источникам + ранжирование кэша), `QueryAsync` использует `SmartMatcher`.
+- `Database`: схема версии 2, миграция колонок `mods.tags_json`, `mods.gallery_json`, `source_state.loaded_pages`, `source_state.has_more`.
+- `Browser`: `OpenNewWindow` — поиск браузера по умолчанию в реестре и запуск с `--new-window` / `-new-window`.
+- `UI`: `ModDetailsPage` (метаданные, галерея, встроенный WebView2), `ModWebViewWindow`, `DownloadCoordinator` (связка UI ↔ автоматизация ↔ менеджер загрузок ↔ внешнее окно), живые загрузки на странице «Загрузки», диагностика и действия на странице «Источники», настройки папки модов, виртуализированный каталог с подгрузкой при прокрутке.

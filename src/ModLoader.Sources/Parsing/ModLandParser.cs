@@ -117,10 +117,18 @@ public static partial class ModLandParser
         var download = HtmlHelpers.ResolveUrl(new Uri("https://www.modland.net/"), downloadElement?.GetAttribute("href"));
         var author = HtmlHelpers.StripLabel(doc.QuerySelector(".author, .autor")?.TextContent, "Автор");
 
+        var description = HtmlHelpers.Normalize(
+            doc.QuerySelector(".description, .full-text, .file-description, article p")?.TextContent);
+
         return new ModPageDetails
         {
             Author = author,
-            DownloadUrl = download
+            DownloadUrl = download,
+            Description = HtmlHelpers.NullIfEmpty(description),
+            Category = HtmlHelpers.NullIfEmpty(HtmlHelpers.Normalize(doc.QuerySelector(".category a, .breadcrumbs a:last-child")?.TextContent)),
+            PublishedAt = HtmlHelpers.ExtractPublishedAt(doc),
+            Tags = HtmlHelpers.ExtractTags(doc),
+            GalleryUrls = HtmlHelpers.ExtractGalleryImages(new Uri("https://www.modland.net/"), doc.Body)
         };
     }
 }

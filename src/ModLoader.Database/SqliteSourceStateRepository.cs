@@ -15,7 +15,7 @@ public sealed class SqliteSourceStateRepository : ISourceStateRepository
     {
         await using var connection = await _db.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT source_id, health, message, last_checked_at, item_count FROM source_state WHERE source_id = $id LIMIT 1;";
+        command.CommandText = "SELECT source_id, health, message, last_checked_at, item_count, loaded_pages, has_more FROM source_state WHERE source_id = $id LIMIT 1;";
         command.Parameters.AddWithValue("$id", sourceId);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -26,7 +26,7 @@ public sealed class SqliteSourceStateRepository : ISourceStateRepository
     {
         await using var connection = await _db.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT source_id, health, message, last_checked_at, item_count FROM source_state;";
+        command.CommandText = "SELECT source_id, health, message, last_checked_at, item_count, loaded_pages, has_more FROM source_state;";
 
         var list = new List<SourceState>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -46,13 +46,15 @@ public sealed class SqliteSourceStateRepository : ISourceStateRepository
             await using var connection = await _db.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
             await using var command = connection.CreateCommand();
             command.CommandText = """
-                INSERT INTO source_state (source_id, health, message, last_checked_at, item_count)
-                VALUES ($id, $health, $message, $checked, $count)
+                INSERT INTO source_state (source_id, health, message, last_checked_at, item_count, loaded_pages, has_more)
+                VALUES ($id, $health, $message, $checked, $count, $pages, $more)
                 ON CONFLICT(source_id) DO UPDATE SET
                     health = excluded.health,
                     message = excluded.message,
                     last_checked_at = excluded.last_checked_at,
-                    item_count = excluded.item_count;
+                    item_count = excluded.item_count,
+                    loaded_pages = excluded.loaded_pages,
+                    has_more = excluded.has_more;
                 """;
             command.Parameters.AddWithValue("$id", state.SourceId);
             command.Parameters.AddWithValue("$health", (int)state.Health);
@@ -61,6 +63,8 @@ public sealed class SqliteSourceStateRepository : ISourceStateRepository
                 ? state.LastCheckedAt.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)
                 : DBNull.Value);
             command.Parameters.AddWithValue("$count", state.ItemCount);
+            command.Parameters.AddWithValue("$pages", state.LoadedPages);
+            command.Parameters.AddWithValue("$more", state.HasMorePages ? 1 : 0);
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -80,6 +84,8 @@ public sealed class SqliteSourceStateRepository : ISourceStateRepository
                 : DateTimeOffset.TryParse(reader.GetString(3), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed)
                     ? parsed
                     : null,
-            ItemCount = reader.GetInt32(4)
+            ItemCount = reader.GetInt32(4),
+            LoadedPages = reader.GetInt32(5),
+            HasMorePages = reader.GetInt32(6) != 0
         };
 }

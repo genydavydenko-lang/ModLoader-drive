@@ -45,10 +45,6 @@ public sealed class VGTimesAdapter : SourceAdapterBase
         var html = await GetHtmlAsync(new Uri(item.Url), cancellationToken).ConfigureAwait(false);
         var details = VGTimesParser.ParseDetails(html);
 
-        return item with
-        {
-            Author = details.Author ?? item.Author,
-            DownloadUrl = details.DownloadUrl ?? item.DownloadUrl
-        };
+        return details.Apply(item);
     }
 }

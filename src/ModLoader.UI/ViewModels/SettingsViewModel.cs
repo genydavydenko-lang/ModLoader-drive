@@ -1,4 +1,6 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.IO;
 using ModLoader.Core.Abstractions;
 using ModLoader.Core.Models;
 using ModLoader.UI.Infrastructure;
@@ -53,19 +55,26 @@ public sealed class SourceToggleViewModel : ObservableObject
     }
 }
 
-/// <summary>Settings page: game location, source switches, catalog pages.</summary>
+/// <summary>Settings page: BeamNG mods folder, game location, source switches, catalog pages, parallel downloads.</summary>
 public sealed class SettingsViewModel : ObservableObject, IPageViewModel
 {
     private readonly ISettingsService _settings;
     private readonly IGameDetector _detector;
     private readonly ISourceRegistry _registry;
     private readonly IFolderPickerService _folderPicker;
+    private readonly IBeamNgPathResolver _pathResolver;
+    private readonly IUserPromptService _prompts;
     private readonly MainViewModel _shell;
 
     private string _gamePath = string.Empty;
     private string _gameValidationText = string.Empty;
+    private string _modsPath = string.Empty;
+    private string _modsPathSource = string.Empty;
+    private string _modsCheckText = string.Empty;
+    private string _userFolderInfo = string.Empty;
     private string _statusText = string.Empty;
     private int _selectedPages = AppSettings.DefaultCatalogPagesPerSource;
+    private int _maxParallelDownloads = AppSettings.DefaultMaxParallelDownloads;
     private bool _isBusy;
 
     public SettingsViewModel(
@@ -74,6 +83,8 @@ public sealed class SettingsViewModel : ObservableObject, IPageViewModel
         IGameDetector detector,
         ISourceRegistry registry,
         IFolderPickerService folderPicker,
+        IBeamNgPathResolver pathResolver,
+        IUserPromptService prompts,
         string databasePath,
         string sourcesConfigPath)
     {
@@ -82,15 +93,23 @@ public sealed class SettingsViewModel : ObservableObject, IPageViewModel
         _detector = detector;
         _registry = registry;
         _folderPicker = folderPicker;
+        _pathResolver = pathResolver;
+        _prompts = prompts;
         DatabasePath = databasePath;
         SourcesConfigPath = sourcesConfigPath;
 
         PageOptions = Enumerable.Range(1, AppSettings.MaxCatalogPagesPerSource).ToList();
+        ParallelOptions = Enumerable.Range(1, AppSettings.MaxParallelDownloadsLimit).ToList();
 
         DetectCommand = new AsyncRelayCommand(_ => DetectAsync());
         BrowseCommand = new RelayCommand(_ => Browse());
         UseCandidateCommand = new RelayCommand(UseCandidate, p => p is GameCandidateViewModel { IsValid: true });
         SaveCommand = new AsyncRelayCommand(_ => SaveAsync());
+
+        BrowseModsFolderCommand = new RelayCommand(_ => BrowseModsFolder());
+        ResetModsFolderCommand = new RelayCommand(_ => ResetModsFolder());
+        OpenModsFolderCommand = new RelayCommand(_ => OpenModsFolder());
+        CheckModsFolderCommand = new AsyncRelayCommand(_ => CheckModsFolderAsync(askToCreate: true));
     }
 
     public ObservableCollection<GameCandidateViewModel> Candidates { get; } = new();
@@ -98,6 +117,8 @@ public sealed class SettingsViewModel : ObservableObject, IPageViewModel
     public ObservableCollection<SourceToggleViewModel> Sources { get; } = new();
 
     public IReadOnlyList<int> PageOptions { get; }
+
+    public IReadOnlyList<int> ParallelOptions { get; }
 
     public string DatabasePath { get; }
 
@@ -110,6 +131,14 @@ public sealed class SettingsViewModel : ObservableObject, IPageViewModel
     public RelayCommand UseCandidateCommand { get; }
 
     public AsyncRelayCommand SaveCommand { get; }
+
+    public RelayCommand BrowseModsFolderCommand { get; }
+
+    public RelayCommand ResetModsFolderCommand { get; }
+
+    public RelayCommand OpenModsFolderCommand { get; }
+
+    public AsyncRelayCommand CheckModsFolderCommand { get; }
 
     public string GamePath
     {
@@ -133,10 +162,48 @@ public sealed class SettingsViewModel : ObservableObject, IPageViewModel
 
     public bool HasCandidates => Candidates.Count > 0;
 
+    public string ModsPath
+    {
+        get => _modsPath;
+        private set => SetProperty(ref _modsPath, value);
+    }
+
+    public string ModsPathSource
+    {
+        get => _modsPathSource;
+        private set => SetProperty(ref _modsPathSource, value);
+    }
+
+    public string ModsCheckText
+    {
+        get => _modsCheckText;
+        private set
+        {
+            if (SetProperty(ref _modsCheckText, value))
+            {
+                OnPropertyChanged(nameof(HasModsCheckText));
+            }
+        }
+    }
+
+    public bool HasModsCheckText => !string.IsNullOrWhiteSpace(ModsCheckText);
+
+    public string UserFolderInfo
+    {
+        get => _userFolderInfo;
+        private set => SetProperty(ref _userFolderInfo, value);
+    }
+
     public int SelectedPages
     {
         get => _selectedPages;
         set => SetProperty(ref _selectedPages, value);
+    }
+
+    public int MaxParallelDownloads
+    {
+        get => _maxParallelDownloads;
+        set => SetProperty(ref _maxParallelDownloads, value);
     }
 
     public bool IsBusy
@@ -165,13 +232,14 @@ public sealed class SettingsViewModel : ObservableObject, IPageViewModel
 
     public bool HasStatus => !IsBusy && !string.IsNullOrWhiteSpace(StatusText);
 
-    public Task ActivateAsync() => ReloadAsync();
+    public async Task ActivateAsync() => await ReloadAsync();
 
     public Task ReloadAsync()
     {
         var settings = _settings.Current;
         GamePath = settings.GamePath ?? string.Empty;
         SelectedPages = Math.Clamp(settings.CatalogPagesPerSource, 1, AppSettings.MaxCatalogPagesPerSource);
+        MaxParallelDownloads = Math.Clamp(settings.MaxParallelDownloads, 1, AppSettings.MaxParallelDownloadsLimit);
 
         Sources.Clear();
         foreach (var definition in _registry.Sources)
@@ -183,7 +251,101 @@ public sealed class SettingsViewModel : ObservableObject, IPageViewModel
         }
 
         GameValidationText = string.Empty;
+        RefreshModsFolderInfo(settings.ModsPath);
         return Task.CompletedTask;
+    }
+
+    private void RefreshModsFolderInfo(string? manualModsPath)
+    {
+        var paths = _pathResolver.Resolve(manualModsPath);
+        ModsPath = paths.ModsFolder;
+        ModsPathSource = paths.Source;
+
+        var iniText = paths.IniPath is null
+            ? "Файл BeamNG.drive.ini не найден — используется стандартный путь."
+            : $"INI: {paths.IniPath}; userFolder: {(string.IsNullOrWhiteSpace(paths.UserFolderFromIni) ? "не задан" : paths.UserFolderFromIni)}";
+        UserFolderInfo = $"{iniText}  Папка пользователя: {paths.UserFolder} ({paths.Source})";
+
+        var check = _pathResolver.Check(paths.ModsFolder);
+        ModsCheckText = check.Exists
+            ? check.Message
+            : "Папка модов не найдена. Нажмите «Проверить», чтобы создать её после подтверждения, или выберите другую папку.";
+    }
+
+    private void BrowseModsFolder()
+    {
+        var folder = _folderPicker.PickFolder(ModsPath);
+        if (string.IsNullOrWhiteSpace(folder))
+        {
+            return;
+        }
+
+        _settings.Current.ModsPath = folder;
+        RefreshModsFolderInfo(folder);
+        StatusText = "Путь к папке модов изменён. Нажмите «Сохранить настройки», чтобы запомнить его.";
+    }
+
+    private void ResetModsFolder()
+    {
+        _settings.Current.ModsPath = null;
+        RefreshModsFolderInfo(null);
+        StatusText = "Используется автоматически найденная папка модов.";
+    }
+
+    private void OpenModsFolder()
+    {
+        try
+        {
+            if (Directory.Exists(ModsPath))
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{ModsPath}\"") { UseShellExecute = true });
+            }
+            else
+            {
+                StatusText = "Папка модов ещё не существует. Нажмите «Проверить», чтобы создать её.";
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Не удалось открыть папку: " + ex.Message;
+        }
+    }
+
+    private async Task CheckModsFolderAsync(bool askToCreate)
+    {
+        await Task.CompletedTask;
+        var paths = _pathResolver.Resolve(_settings.Current.ModsPath);
+        var check = _pathResolver.Check(paths.ModsFolder);
+        if (check.Exists)
+        {
+            ModsCheckText = check.Message;
+            StatusText = "Проверка папки модов пройдена.";
+            return;
+        }
+
+        if (askToCreate)
+        {
+            var create = _prompts.Confirm(
+                "Папка модов не найдена",
+                $"Папка модов не существует:\n{paths.ModsFolder}\n\nСоздать её?");
+            if (!create)
+            {
+                ModsCheckText = "Папка модов не создана.";
+                StatusText = "Создание папки отменено пользователем.";
+                return;
+            }
+
+            var error = _pathResolver.CreateModsFolder(paths);
+            if (error is not null)
+            {
+                ModsCheckText = error;
+                StatusText = error;
+                return;
+            }
+        }
+
+        RefreshModsFolderInfo(_settings.Current.ModsPath);
+        StatusText = "Папка модов создана.";
     }
 
     private void Browse()
@@ -279,22 +441,19 @@ public sealed class SettingsViewModel : ObservableObject, IPageViewModel
                 GameValidationText = location.IsValid
                     ? "Проверка пройдена. " + location.ValidationMessage
                     : "Проверка не пройдена: " + location.ValidationMessage;
-                if (!location.IsValid)
-                {
-                    StatusText = "Настройки не сохранены: путь к игре не прошёл проверку.";
-                    return;
-                }
             }
 
             var settings = _settings.Current;
             settings.GamePath = pathToSave;
             settings.CatalogPagesPerSource = SelectedPages;
+            settings.MaxParallelDownloads = MaxParallelDownloads;
             foreach (var source in Sources)
             {
                 settings.SourceEnabled[source.Id] = source.Enabled;
             }
 
             await _settings.SaveAsync(settings);
+            await _shell.ApplySettingsAsync();
             StatusText = "Настройки сохранены.";
             await _shell.NotifyDataChangedAsync();
         }

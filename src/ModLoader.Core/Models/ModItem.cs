@@ -40,6 +40,12 @@ public sealed record ModItem
     /// <summary>Site category, when the source exposes it.</summary>
     public string? Category { get; init; }
 
+    /// <summary>Tags, when the source exposes them.</summary>
+    public IReadOnlyList<string>? Tags { get; init; }
+
+    /// <summary>Additional gallery image URLs, when the source exposes them.</summary>
+    public IReadOnlyList<string>? GalleryUrls { get; init; }
+
     /// <summary>Publication date, when the source exposes it in a machine-readable form.</summary>
     public DateTimeOffset? PublishedAt { get; init; }
 
@@ -52,7 +58,7 @@ public sealed record ModItem
     /// <summary>URL that the "Open" button uses.</summary>
     public string? EffectivePageUrl => Url;
 
-    /// <summary>URL that the "Download" button uses: direct download link or the original page.</summary>
+    /// <summary>URL that starts the download: direct download link or the original page.</summary>
     public string EffectiveDownloadUrl =>
-        !string.IsNullOrWhiteSpace(DownloadUrl) ? DownloadUrl! : Url;
+        !string.IsNullOrWhiteSpace(DownloadUrl) ? DownloadUrl! : Url ?? string.Empty;
 }

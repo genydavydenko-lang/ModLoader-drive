@@ -3,12 +3,12 @@ using Microsoft.Data.Sqlite;
 namespace ModLoader.Database;
 
 /// <summary>
-/// Owns the SQLite database file: connection creation, schema creation and a write lock
-/// that serializes writes from parallel source refreshes.
+/// Owns the SQLite database file: connection creation, schema creation/migration and a write lock
+/// that serializes writes from parallel source refreshes and downloads.
 /// </summary>
 public sealed class ModLoaderDatabase
 {
-    public const int SchemaVersion = 1;
+    public const int SchemaVersion = 2;
 
     private const string SchemaSql = """
         CREATE TABLE IF NOT EXISTS schema_info (
@@ -34,6 +34,8 @@ public sealed class ModLoaderDatabase
             category TEXT NULL,
             published_at TEXT NULL,
             fetched_at TEXT NOT NULL,
+            tags_json TEXT NULL,
+            gallery_json TEXT NULL,
             PRIMARY KEY (source_id, external_id)
         );
 
@@ -45,7 +47,9 @@ public sealed class ModLoaderDatabase
             health INTEGER NOT NULL,
             message TEXT NULL,
             last_checked_at TEXT NULL,
-            item_count INTEGER NOT NULL DEFAULT 0
+            item_count INTEGER NOT NULL DEFAULT 0,
+            loaded_pages INTEGER NOT NULL DEFAULT 0,
+            has_more INTEGER NOT NULL DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS downloads (
@@ -91,7 +95,7 @@ public sealed class ModLoaderDatabase
         return connection;
     }
 
-    /// <summary>Creates the database file and the schema when they do not exist.</summary>
+    /// <summary>Creates the database file and the schema, and upgrades V0.0.1 tables in place.</summary>
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         var directory = Path.GetDirectoryName(DatabasePath);
@@ -117,16 +121,39 @@ public sealed class ModLoaderDatabase
                 await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
 
+            // V0.0.1 databases get the new columns through a lightweight migration.
+            await EnsureColumnAsync(connection, "mods", "tags_json", "TEXT NULL", cancellationToken).ConfigureAwait(false);
+            await EnsureColumnAsync(connection, "mods", "gallery_json", "TEXT NULL", cancellationToken).ConfigureAwait(false);
+            await EnsureColumnAsync(connection, "source_state", "loaded_pages", "INTEGER NOT NULL DEFAULT 0", cancellationToken).ConfigureAwait(false);
+            await EnsureColumnAsync(connection, "source_state", "has_more", "INTEGER NOT NULL DEFAULT 0", cancellationToken).ConfigureAwait(false);
+
             await using (var check = connection.CreateCommand())
             {
-                check.CommandText = "SELECT COUNT(*) FROM schema_info;";
-                var count = Convert.ToInt64(await check.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
+                check.CommandText = "SELECT COUNT(*), MAX(version) FROM schema_info;";
+                await using var reader = await check.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                var count = reader.GetInt64(0);
+                var version = reader.IsDBNull(1) ? 0 : reader.GetInt64(1);
+                await reader.CloseAsync().ConfigureAwait(false);
+
+                await using var update = connection.CreateCommand();
                 if (count == 0)
                 {
-                    await using var insert = connection.CreateCommand();
-                    insert.CommandText = "INSERT INTO schema_info(version) VALUES ($v);";
-                    insert.Parameters.AddWithValue("$v", SchemaVersion);
-                    await insert.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    update.CommandText = "INSERT INTO schema_info(version) VALUES ($v);";
+                }
+                else if (version < SchemaVersion)
+                {
+                    update.CommandText = "UPDATE schema_info SET version = $v;";
+                }
+                else
+                {
+                    update.CommandText = string.Empty;
+                }
+
+                if (update.CommandText.Length > 0)
+                {
+                    update.Parameters.AddWithValue("$v", SchemaVersion);
+                    await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                 }
             }
         }
@@ -134,5 +161,30 @@ public sealed class ModLoaderDatabase
         {
             WriteLock.Release();
         }
+    }
+
+    private static async Task EnsureColumnAsync(
+        SqliteConnection connection,
+        string table,
+        string column,
+        string definition,
+        CancellationToken cancellationToken)
+    {
+        await using (var info = connection.CreateCommand())
+        {
+            info.CommandText = $"PRAGMA table_info({table});";
+            await using var reader = await info.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+            }
+        }
+
+        await using var alter = connection.CreateCommand();
+        alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {definition};";
+        await alter.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 }

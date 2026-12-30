@@ -10,6 +10,7 @@
     <SatelliteResourceLanguages>ru;en</SatelliteResourceLanguages>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
     <PackageReference Include="SkiaSharp" Version="3.119.1" />
   </ItemGroup>
   <ItemGroup>
@@ -20,6 +21,8 @@
     <ProjectReference Include="..\ModLoader.Settings\ModLoader.Settings.csproj" />
     <ProjectReference Include="..\ModLoader.Browser\ModLoader.Browser.csproj" />
     <ProjectReference Include="..\ModLoader.GameDetection\ModLoader.GameDetection.csproj" />
+    <ProjectReference Include="..\ModLoader.Automation\ModLoader.Automation.csproj" />
+    <ProjectReference Include="..\ModLoader.Downloads\ModLoader.Downloads.csproj" />
   </ItemGroup>
   <ItemGroup>
     <None Include="..\..\config\sources.json" Link="config\sources.json" CopyToOutputDirectory="PreserveNewest" />

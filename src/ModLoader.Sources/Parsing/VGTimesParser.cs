@@ -109,10 +109,18 @@ public static partial class VGTimesParser
             doc.QuerySelector(".author")?.TextContent ?? doc.QuerySelector(".file_down_desc .author")?.TextContent,
             "Автор");
 
+        var description = HtmlHelpers.Normalize(
+            doc.QuerySelector(".file_full_desc, .file_description, .full-text, .description")?.TextContent);
+
         return new ModPageDetails
         {
             Author = author,
-            DownloadUrl = download
+            DownloadUrl = download,
+            Description = HtmlHelpers.NullIfEmpty(description),
+            Category = HtmlHelpers.NullIfEmpty(HtmlHelpers.Normalize(doc.QuerySelector(".category a.l_ks:last-child, .category a")?.TextContent)),
+            PublishedAt = HtmlHelpers.ExtractPublishedAt(doc),
+            Tags = HtmlHelpers.ExtractTags(doc),
+            GalleryUrls = HtmlHelpers.ExtractGalleryImages(SiteRoot, doc.Body)
         };
     }
 

@@ -8,6 +8,9 @@ public interface ICatalogRepository
     /// <summary>Replaces all cached items of one source in a single transaction.</summary>
     Task ReplaceSourceItemsAsync(string sourceId, IReadOnlyCollection<ModItem> items, CancellationToken cancellationToken = default);
 
+    /// <summary>Inserts or updates items in a single transaction. Used by infinite pagination.</summary>
+    Task<int> UpsertManyAsync(IReadOnlyCollection<ModItem> items, CancellationToken cancellationToken = default);
+
     Task<int> UpsertAsync(ModItem item, CancellationToken cancellationToken = default);
 
     Task<ModItem?> FindAsync(string sourceId, string externalId, CancellationToken cancellationToken = default);

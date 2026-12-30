@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>ModLoader.Downloads</RootNamespace>
+    <AssemblyName>ModLoader.Downloads</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ModLoader.Core\ModLoader.Core.csproj" />
+    <ProjectReference Include="..\ModLoader.Automation\ModLoader.Automation.csproj" />
+  </ItemGroup>
+</Project>

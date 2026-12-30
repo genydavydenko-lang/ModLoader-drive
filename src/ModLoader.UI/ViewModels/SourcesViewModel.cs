@@ -1,9 +1,13 @@
 using System.Collections.ObjectModel;
+using System.Windows;
 using ModLoader.Catalog;
 using ModLoader.Core.Abstractions;
 using ModLoader.Core.Models;
+using ModLoader.Sources.Diagnostics;
+using ModLoader.Sources.Http;
 using ModLoader.UI.Converters;
 using ModLoader.UI.Infrastructure;
+using ModLoader.UI.Services;
 
 namespace ModLoader.UI.ViewModels;
 
@@ -16,6 +20,9 @@ public sealed class SourceCardViewModel : ObservableObject
     private int _cachedCount;
     private bool _enabled;
     private bool _isBusy;
+    private string _diagnosticSummary = string.Empty;
+    private string _diagnosticDetails = string.Empty;
+    private string _diagnosticError = string.Empty;
 
     public SourceCardViewModel(SourceOverview overview)
     {
@@ -87,6 +94,38 @@ public sealed class SourceCardViewModel : ObservableObject
         set => SetProperty(ref _isBusy, value);
     }
 
+    public string DiagnosticSummary
+    {
+        get => _diagnosticSummary;
+        private set
+        {
+            if (SetProperty(ref _diagnosticSummary, value))
+            {
+                OnPropertyChanged(nameof(HasDiagnostic));
+            }
+        }
+    }
+
+    public string DiagnosticError
+    {
+        get => _diagnosticError;
+        private set
+        {
+            if (SetProperty(ref _diagnosticError, value))
+            {
+                OnPropertyChanged(nameof(HasDiagnostic));
+            }
+        }
+    }
+
+    public string DiagnosticDetails
+    {
+        get => _diagnosticDetails;
+        private set => SetProperty(ref _diagnosticDetails, value);
+    }
+
+    public bool HasDiagnostic => !string.IsNullOrWhiteSpace(DiagnosticSummary) || !string.IsNullOrWhiteSpace(DiagnosticError);
+
     public void Update(SourceOverview overview)
     {
         Health = overview.State.Health;
@@ -101,25 +140,46 @@ public sealed class SourceCardViewModel : ObservableObject
             OnPropertyChanged(nameof(Enabled));
         }
     }
+
+    public void ApplyDiagnostic(SourceDiagnosticReport report)
+    {
+        DiagnosticSummary = $"{(report.Success ? "OK" : "Ошибка")} · {report.ErrorTitle} · HTTP {report.StatusCode?.ToString() ?? "—"} · {report.ElapsedMs} мс · модов: {report.ItemsFound}";
+        DiagnosticError = report.Success ? string.Empty : report.Summary;
+        DiagnosticDetails = report.ToText();
+        Health = report.Success ? SourceHealth.Ok : report.ErrorKind is DiagnosticErrorKind.Captcha or DiagnosticErrorKind.Cloudflare or DiagnosticErrorKind.Http403 or DiagnosticErrorKind.Http429 ? SourceHealth.Blocked : SourceHealth.Error;
+    }
 }
 
-/// <summary>Sources page: state of the four sites, check and refresh buttons, enable switches.</summary>
+/// <summary>Sources page: state of the four sites, diagnostics, embedded browser, cookie cleanup, switches.</summary>
 public sealed class SourcesViewModel : ObservableObject, IPageViewModel
 {
     private readonly MainViewModel _shell;
     private readonly ICatalogService _catalog;
     private readonly ISettingsService _settings;
+    private readonly SourceDiagnosticsService _diagnostics;
+    private readonly ISourceRegistry _registry;
     private string _statusText = string.Empty;
 
-    public SourcesViewModel(MainViewModel shell, ICatalogService catalog, ISettingsService settings)
+    public SourcesViewModel(
+        MainViewModel shell,
+        ICatalogService catalog,
+        ISettingsService settings,
+        SourceDiagnosticsService diagnostics,
+        ISourceRegistry registry)
     {
         _shell = shell;
         _catalog = catalog;
         _settings = settings;
+        _diagnostics = diagnostics;
+        _registry = registry;
 
         RefreshAllCommand = new AsyncRelayCommand(_ => _shell.Catalog.RefreshAsync());
         CheckCommand = new AsyncRelayCommand(p => CheckAsync(p as SourceCardViewModel), p => p is SourceCardViewModel { IsBusy: false, HasAdapter: true });
         RefreshSourceCommand = new AsyncRelayCommand(p => RefreshSourceAsync(p as SourceCardViewModel), p => p is SourceCardViewModel { IsBusy: false, HasAdapter: true });
+        DiagnoseCommand = new AsyncRelayCommand(p => DiagnoseAsync(p as SourceCardViewModel), p => p is SourceCardViewModel { IsBusy: false, HasAdapter: true });
+        OpenEmbeddedCommand = new RelayCommand(OpenEmbedded);
+        ClearCookiesCommand = new AsyncRelayCommand(p => ClearCookiesAsync(p as SourceCardViewModel));
+        CopyReportCommand = new RelayCommand(CopyReport, p => p is SourceCardViewModel { HasDiagnostic: true });
         GoToCatalogCommand = new RelayCommand(_ => _shell.GoToCatalog());
     }
 
@@ -130,6 +190,14 @@ public sealed class SourcesViewModel : ObservableObject, IPageViewModel
     public AsyncRelayCommand CheckCommand { get; }
 
     public AsyncRelayCommand RefreshSourceCommand { get; }
+
+    public AsyncRelayCommand DiagnoseCommand { get; }
+
+    public RelayCommand OpenEmbeddedCommand { get; }
+
+    public AsyncRelayCommand ClearCookiesCommand { get; }
+
+    public RelayCommand CopyReportCommand { get; }
 
     public RelayCommand GoToCatalogCommand { get; }
 
@@ -187,7 +255,7 @@ public sealed class SourcesViewModel : ObservableObject, IPageViewModel
             await _settings.SaveAsync(_settings.Current);
             StatusText = card.Enabled
                 ? $"Источник {card.Name} включён."
-                : $"Источник {card.Name} отключён и не будет участвовать в обновлении каталога.";
+                : $"Источник {card.Name} отключён и не будет участвовать в обновлении каталога и поиске.";
         }
         catch (Exception ex)
         {
@@ -231,12 +299,13 @@ public sealed class SourcesViewModel : ObservableObject, IPageViewModel
         StatusText = $"Обновление источника {card.Name}…";
         try
         {
-            // A copy of the settings with only this source enabled updates exactly one site.
             var all = _settings.Current;
             var single = new AppSettings
             {
                 GamePath = all.GamePath,
+                ModsPath = all.ModsPath,
                 CatalogPagesPerSource = all.CatalogPagesPerSource,
+                MaxParallelDownloads = all.MaxParallelDownloads,
                 SourceEnabled = new Dictionary<string, bool>(all.SourceEnabled, StringComparer.OrdinalIgnoreCase)
             };
             single.SourceEnabled[card.SourceId] = true;
@@ -262,6 +331,102 @@ public sealed class SourcesViewModel : ObservableObject, IPageViewModel
         finally
         {
             card.IsBusy = false;
+        }
+    }
+
+    private async Task DiagnoseAsync(SourceCardViewModel? card)
+    {
+        if (card is null)
+        {
+            return;
+        }
+
+        card.IsBusy = true;
+        StatusText = $"Диагностика источника {card.Name}: DNS, TLS, HTTP, парсер…";
+        try
+        {
+            var definition = _registry.Find(card.SourceId);
+            if (definition is null)
+            {
+                StatusText = "Источник не найден в конфигурации.";
+                return;
+            }
+
+            var adapter = _catalog.GetAdapters().FirstOrDefault(a =>
+                string.Equals(a.Definition.Id, card.SourceId, StringComparison.OrdinalIgnoreCase));
+            var report = await _diagnostics.DiagnoseAsync(definition, adapter);
+            card.ApplyDiagnostic(report);
+            StatusText = $"{card.Name}: {report.Summary}";
+        }
+        catch (Exception ex)
+        {
+            card.ApplyDiagnostic(new SourceDiagnosticReport
+            {
+                SourceId = card.SourceId,
+                SourceName = card.Name,
+                CatalogUrl = card.CatalogUrl,
+                Success = false,
+                ErrorKind = DiagnosticErrorKind.Unknown,
+                Summary = "Ошибка диагностики: " + ex.Message
+            });
+            StatusText = $"Ошибка диагностики {card.Name}: {ex.Message}";
+        }
+        finally
+        {
+            card.IsBusy = false;
+        }
+    }
+
+    private void OpenEmbedded(object? parameter)
+    {
+        if (parameter is SourceCardViewModel card)
+        {
+            _shell.ShowEmbeddedBrowser(card.CatalogUrl, $"{card.Name} — встроенный браузер");
+            StatusText = $"{card.Name} открыт во встроенном браузере WebView2.";
+        }
+    }
+
+    private async Task ClearCookiesAsync(SourceCardViewModel? card)
+    {
+        if (card is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!Uri.TryCreate(card.CatalogUrl, UriKind.Absolute, out var uri))
+            {
+                return;
+            }
+
+            var httpCleared = SourceHttpClientFactory.ClearCookiesForDomain(uri.Host);
+            var webViewCleared = await EmbeddedBrowserEnvironment.ClearDomainAsync(uri.Host);
+            StatusText = webViewCleared
+                ? $"{card.Name}: cookies и кэш для домена {uri.Host} очищены (HTTP-cookies: {httpCleared}). После ручной проверки нажмите «Повторить после проверки»."
+                : $"{card.Name}: HTTP-cookies для домена {uri.Host} очищены ({httpCleared}). Кэш встроенного браузера недоступен (WebView2 не инициализирован).";
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Не удалось очистить cookies {card.Name}: {ex.Message}";
+        }
+    }
+
+    private void CopyReport(object? parameter)
+    {
+        if (parameter is not SourceCardViewModel card || string.IsNullOrWhiteSpace(card.DiagnosticDetails))
+        {
+            return;
+        }
+
+        try
+        {
+            Clipboard.SetText(card.DiagnosticDetails);
+            StatusText = $"Диагностический отчёт {card.Name} скопирован в буфер обмена.";
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Не удалось скопировать отчёт: " + ex.Message;
         }
     }
 }

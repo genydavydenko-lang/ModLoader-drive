@@ -4,9 +4,11 @@ using System.Windows.Threading;
 using ModLoader.Browser;
 using ModLoader.Catalog;
 using ModLoader.Database;
+using ModLoader.Downloads;
 using ModLoader.GameDetection;
 using ModLoader.Settings;
 using ModLoader.Sources;
+using ModLoader.Sources.Diagnostics;
 using ModLoader.UI.Services;
 using ModLoader.UI.ViewModels;
 
@@ -15,6 +17,7 @@ namespace ModLoader.UI;
 public partial class App : Application
 {
     private MainViewModel? _mainViewModel;
+    private DownloadManager? _downloadManager;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -61,7 +64,29 @@ public partial class App : Application
             var browserLauncher = new SystemBrowserLauncher();
             var imageCache = new ImageCacheService(Path.Combine(dataDirectory, "cache", "images"));
             var gameDetector = new BeamNgGameDetector(() => settingsService.Current.GamePath);
+            var pathResolver = new BeamNgPathResolver();
             var folderPicker = new FolderPickerService();
+            var prompts = new UserPromptService();
+            var diagnostics = new SourceDiagnosticsService();
+
+            _downloadManager = new DownloadManager(
+                () => pathResolver.Resolve(settingsService.Current.ModsPath).ModsFolder,
+                resolver: null,
+                maxConcurrency: settingsService.Current.MaxParallelDownloads);
+
+            var coordinator = new DownloadCoordinator(
+                catalogService,
+                settingsService,
+                pathResolver,
+                prompts,
+                browserLauncher,
+                downloadRepository,
+                registry,
+                adapters,
+                _downloadManager);
+
+            // DownloadManager resolves page-based downloads through the coordinator (Playwright or HTTP fallback).
+            _downloadManager.SetResolver(coordinator.ResolveAsync);
 
             _mainViewModel = new MainViewModel(
                 catalogService,
@@ -72,6 +97,10 @@ public partial class App : Application
                 folderPicker,
                 gameDetector,
                 registry,
+                pathResolver,
+                diagnostics,
+                coordinator,
+                prompts,
                 databasePath,
                 sourcesConfigPath);
 
@@ -90,6 +119,23 @@ public partial class App : Application
                 MessageBoxImage.Error);
             Shutdown(1);
         }
+    }
+
+    protected override async void OnExit(ExitEventArgs e)
+    {
+        try
+        {
+            if (_downloadManager is not null)
+            {
+                await _downloadManager.DisposeAsync();
+            }
+        }
+        catch
+        {
+            // ignored
+        }
+
+        base.OnExit(e);
     }
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)

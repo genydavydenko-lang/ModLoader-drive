@@ -1,11 +1,13 @@
 using ModLoader.Core.Abstractions;
 using ModLoader.Core.Models;
+using ModLoader.Core.Search;
 
 namespace ModLoader.Catalog;
 
 /// <summary>
 /// Aggregates modifications of all sources into one catalog.
-/// Items are keyed by (source id, external id), so equal titles from different sites stay separate.
+/// Items are keyed by (source id, external id), so equal titles from different sites stay separate
+/// and repeated pages never create duplicates.
 /// </summary>
 public sealed class CatalogService : ICatalogService
 {
@@ -60,6 +62,7 @@ public sealed class CatalogService : ICatalogService
         var collected = new Dictionary<string, ModItem>(StringComparer.OrdinalIgnoreCase);
         var anySuccess = false;
         var completedAllPages = true;
+        var loadedPages = 0;
 
         try
         {
@@ -73,7 +76,7 @@ public sealed class CatalogService : ICatalogService
                     completedAllPages = false;
                     if (!anySuccess)
                     {
-                        await SaveStateAsync(source, result.Health, result.Message, null, cancellationToken).ConfigureAwait(false);
+                        await SaveStateAsync(source, result.Health, result.Message, null, 0, false, cancellationToken).ConfigureAwait(false);
                         progress?.Report(new SourceRefreshProgress { SourceId = sourceId, SourceName = source.Definition.Name, Result = result });
                         return result;
                     }
@@ -82,6 +85,7 @@ public sealed class CatalogService : ICatalogService
                 }
 
                 anySuccess = true;
+                loadedPages = page;
                 foreach (var item in result.Items)
                 {
                     collected.TryAdd(item.Key, item);
@@ -96,10 +100,11 @@ public sealed class CatalogService : ICatalogService
             var items = collected.Values.ToList();
             await _catalog.ReplaceSourceItemsAsync(sourceId, items, cancellationToken).ConfigureAwait(false);
 
+            var canLoadMore = completedAllPages && last.HasNextPage;
             var message = completedAllPages
                 ? $"Загружено материалов: {items.Count}"
                 : $"Загружено материалов: {items.Count}. Не все страницы загружены: {last.Message}";
-            await SaveStateAsync(source, SourceHealth.Ok, message, items.Count, cancellationToken).ConfigureAwait(false);
+            await SaveStateAsync(source, SourceHealth.Ok, message, items.Count, loadedPages, canLoadMore, cancellationToken).ConfigureAwait(false);
 
             var final = new SourceFetchResult
             {
@@ -109,7 +114,7 @@ public sealed class CatalogService : ICatalogService
                 Message = message,
                 Items = items,
                 Page = last.Page,
-                HasNextPage = last.HasNextPage
+                HasNextPage = canLoadMore
             };
             progress?.Report(new SourceRefreshProgress { SourceId = sourceId, SourceName = source.Definition.Name, Result = final });
             return final;
@@ -123,7 +128,7 @@ public sealed class CatalogService : ICatalogService
             var failed = SourceFetchResult.Failed(sourceId, SourceHealth.Error, $"Ошибка обновления: {ex.Message}");
             try
             {
-                await SaveStateAsync(source, SourceHealth.Error, failed.Message, null, CancellationToken.None).ConfigureAwait(false);
+                await SaveStateAsync(source, SourceHealth.Error, failed.Message, null, 0, false, CancellationToken.None).ConfigureAwait(false);
             }
             catch
             {
@@ -135,11 +140,152 @@ public sealed class CatalogService : ICatalogService
         }
     }
 
+    public async Task<CatalogNextPageResult> LoadNextPagesAsync(AppSettings settings, CancellationToken cancellationToken = default)
+    {
+        var states = (await _states.GetAllAsync(cancellationToken).ConfigureAwait(false))
+            .ToDictionary(s => s.SourceId, StringComparer.OrdinalIgnoreCase);
+
+        var targets = new List<(IModSource Adapter, int NextPage)>();
+        foreach (var adapter in _adapters)
+        {
+            var id = adapter.Definition.Id;
+            if (!settings.IsSourceEnabled(id, adapter.Definition.Enabled))
+            {
+                continue;
+            }
+
+            if (!states.TryGetValue(id, out var state) || state.Health != SourceHealth.Ok)
+            {
+                continue;
+            }
+
+            if (state.LoadedPages <= 0)
+            {
+                // The cache was filled before paging existed: start from page 1.
+                targets.Add((adapter, 1));
+                continue;
+            }
+
+            if (!state.HasMorePages)
+            {
+                continue;
+            }
+
+            targets.Add((adapter, state.LoadedPages + 1));
+        }
+
+        if (targets.Count == 0)
+        {
+            return new CatalogNextPageResult
+            {
+                NewItems = 0,
+                TotalCached = (await _catalog.CountBySourceAsync(cancellationToken).ConfigureAwait(false)).Values.Sum(),
+                Message = "Все страницы источников загружены."
+            };
+        }
+
+        var tasks = targets.Select(t => LoadPageForSourceAsync(t.Adapter, t.NextPage, cancellationToken));
+        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+
+        // Upsert all received items in one transaction; existing (source, id) keys stay single rows.
+        var newItems = results.Where(r => r.Success).SelectMany(r => r.Items).ToList();
+        if (newItems.Count > 0)
+        {
+            await _catalog.UpsertManyAsync(newItems, cancellationToken).ConfigureAwait(false);
+        }
+
+        var progressList = new List<SourcePageProgress>();
+        foreach (var result in results)
+        {
+            var adapter = targets.First(t => t.Adapter.Definition.Id == result.SourceId).Adapter;
+            var existing = await _states.GetAsync(result.SourceId, cancellationToken).ConfigureAwait(false);
+            var counts = await _catalog.CountBySourceAsync(cancellationToken).ConfigureAwait(false);
+            counts.TryGetValue(result.SourceId, out var cachedCount);
+
+            if (result.Success)
+            {
+                await _states.SaveAsync(new SourceState
+                {
+                    SourceId = result.SourceId,
+                    Health = SourceHealth.Ok,
+                    Message = $"Страница {result.Page}: материалов — {result.Items.Count}",
+                    LastCheckedAt = DateTimeOffset.UtcNow,
+                    ItemCount = cachedCount,
+                    LoadedPages = result.Page,
+                    HasMorePages = result.HasNextPage
+                }, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                // A failed page stops further scrolling for this source but keeps the loaded items.
+                await _states.SaveAsync(new SourceState
+                {
+                    SourceId = result.SourceId,
+                    Health = result.Health == SourceHealth.Ok ? SourceHealth.Error : result.Health,
+                    Message = $"Ошибка загрузки страницы {result.Page}: {result.Message}",
+                    LastCheckedAt = DateTimeOffset.UtcNow,
+                    ItemCount = cachedCount,
+                    LoadedPages = existing?.LoadedPages ?? 0,
+                    HasMorePages = false
+                }, cancellationToken).ConfigureAwait(false);
+            }
+
+            progressList.Add(new SourcePageProgress
+            {
+                SourceId = result.SourceId,
+                SourceName = adapter.Definition.Name,
+                Page = result.Page,
+                Success = result.Success,
+                HasNextPage = result.Success && result.HasNextPage,
+                ItemsReceived = result.Items.Count,
+                Message = result.Message,
+                Health = result.Health
+            });
+        }
+
+        var totalCached = (await _catalog.CountBySourceAsync(cancellationToken).ConfigureAwait(false)).Values.Sum();
+        var failedPages = progressList.Where(p => !p.Success).ToList();
+
+        return new CatalogNextPageResult
+        {
+            Results = progressList,
+            NewItems = newItems.Count,
+            TotalCached = totalCached,
+            Message = progressList.Count == 0
+                ? "Все страницы источников загружены."
+                : failedPages.Count > 0
+                    ? $"Не удалось загрузить страницы: {string.Join("; ", failedPages.Select(f => $"{f.SourceName}: {f.Message}"))}"
+                    : $"Загружено страниц: {progressList.Count}; получено материалов: {newItems.Count}."
+        };
+    }
+
+    private async Task<(string SourceId, int Page, bool Success, bool HasNextPage, SourceHealth Health, string? Message, IReadOnlyList<ModItem> Items)> LoadPageForSourceAsync(
+        IModSource adapter,
+        int page,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await adapter.FetchCatalogAsync(page, cancellationToken).ConfigureAwait(false);
+            return (adapter.Definition.Id, page, result.Success, result.HasNextPage, result.Health, result.Message, result.Items);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return (adapter.Definition.Id, page, false, false, SourceHealth.Error, ex.Message, Array.Empty<ModItem>());
+        }
+    }
+
     private async Task SaveStateAsync(
         IModSource source,
         SourceHealth health,
         string? message,
         int? itemCount,
+        int loadedPages,
+        bool hasMore,
         CancellationToken cancellationToken)
     {
         var existing = await _states.GetAsync(source.Definition.Id, cancellationToken).ConfigureAwait(false);
@@ -150,7 +296,9 @@ public sealed class CatalogService : ICatalogService
             Health = health,
             Message = message,
             LastCheckedAt = DateTimeOffset.UtcNow,
-            ItemCount = cachedCount
+            ItemCount = cachedCount,
+            LoadedPages = loadedPages,
+            HasMorePages = hasMore
         }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -168,22 +316,24 @@ public sealed class CatalogService : ICatalogService
         }
 
         var result = await adapter.CheckAsync(cancellationToken).ConfigureAwait(false);
+        var existing = await _states.GetAsync(sourceId, cancellationToken).ConfigureAwait(false);
 
         if (result.Health is SourceHealth.Ok or SourceHealth.Degraded)
         {
-            var existing = await _states.GetAsync(sourceId, cancellationToken).ConfigureAwait(false);
             await _states.SaveAsync(new SourceState
             {
                 SourceId = sourceId,
                 Health = result.Health,
                 Message = result.Message,
                 LastCheckedAt = DateTimeOffset.UtcNow,
-                ItemCount = existing?.ItemCount ?? 0
+                ItemCount = existing?.ItemCount ?? 0,
+                LoadedPages = existing?.LoadedPages ?? 0,
+                HasMorePages = existing?.HasMorePages ?? false
             }, cancellationToken).ConfigureAwait(false);
         }
         else
         {
-            await SaveStateAsync(adapter, result.Health, result.Message, null, cancellationToken).ConfigureAwait(false);
+            await SaveStateAsync(adapter, result.Health, result.Message, null, existing?.LoadedPages ?? 0, existing?.HasMorePages ?? false, cancellationToken).ConfigureAwait(false);
         }
 
         return result;
@@ -204,38 +354,134 @@ public sealed class CatalogService : ICatalogService
         }
 
         var search = query.SearchText?.Trim();
+        List<ModItem> ordered;
         if (!string.IsNullOrEmpty(search))
         {
-            filtered = filtered.Where(i =>
-                i.Title.Contains(search, StringComparison.CurrentCultureIgnoreCase) ||
-                (i.Author?.Contains(search, StringComparison.CurrentCultureIgnoreCase) ?? false) ||
-                (i.Description?.Contains(search, StringComparison.CurrentCultureIgnoreCase) ?? false));
+            // Smart search: normalization, token matching, fuzzy typo tolerance, exact matches first.
+            var ranked = SmartMatcher.Rank(filtered, search);
+            ordered = ranked.Select(s => s.Item).ToList();
         }
-
-        var ordered = query.Sort switch
+        else
         {
-            CatalogSort.TitleDescending => filtered
-                .OrderByDescending(i => i.Title, StringComparer.CurrentCultureIgnoreCase)
-                .ThenBy(i => i.SourceId, StringComparer.OrdinalIgnoreCase),
-            CatalogSort.Source => filtered
-                .OrderBy(i => SourceDisplayName(i.SourceId), StringComparer.CurrentCultureIgnoreCase)
-                .ThenBy(i => i.Title, StringComparer.CurrentCultureIgnoreCase),
-            CatalogSort.DownloadsDescending => filtered
-                .OrderByDescending(i => i.Downloads ?? -1)
-                .ThenBy(i => i.Title, StringComparer.CurrentCultureIgnoreCase),
-            CatalogSort.RecentlyFetched => filtered
-                .OrderByDescending(i => i.FetchedAt)
-                .ThenBy(i => i.Title, StringComparer.CurrentCultureIgnoreCase),
-            _ => filtered
-                .OrderBy(i => i.Title, StringComparer.CurrentCultureIgnoreCase)
-                .ThenBy(i => i.SourceId, StringComparer.OrdinalIgnoreCase)
-        };
+            ordered = (query.Sort switch
+            {
+                CatalogSort.TitleDescending => filtered
+                    .OrderByDescending(i => i.Title, StringComparer.CurrentCultureIgnoreCase)
+                    .ThenBy(i => i.SourceId, StringComparer.OrdinalIgnoreCase),
+                CatalogSort.Source => filtered
+                    .OrderBy(i => SourceDisplayName(i.SourceId), StringComparer.CurrentCultureIgnoreCase)
+                    .ThenBy(i => i.Title, StringComparer.CurrentCultureIgnoreCase),
+                CatalogSort.DownloadsDescending => filtered
+                    .OrderByDescending(i => i.Downloads ?? -1)
+                    .ThenBy(i => i.Title, StringComparer.CurrentCultureIgnoreCase),
+                CatalogSort.RecentlyFetched => filtered
+                    .OrderByDescending(i => i.FetchedAt)
+                    .ThenBy(i => i.Title, StringComparer.CurrentCultureIgnoreCase),
+                _ => filtered
+                    .OrderBy(i => i.Title, StringComparer.CurrentCultureIgnoreCase)
+                    .ThenBy(i => i.SourceId, StringComparer.OrdinalIgnoreCase)
+            }).ToList();
+        }
 
         return new CatalogResult
         {
-            Items = ordered.ToList(),
+            Items = ordered,
             TotalCached = all.Count,
             CountBySource = countBySource
+        };
+    }
+
+    public async Task<CatalogSearchResult> SearchAsync(
+        AppSettings settings,
+        string? searchText,
+        IReadOnlySet<string>? sourceIds = null,
+        CancellationToken cancellationToken = default)
+    {
+        var term = searchText?.Trim() ?? string.Empty;
+        var enabled = _adapters
+            .Where(a => settings.IsSourceEnabled(a.Definition.Id, a.Definition.Enabled))
+            .Where(a => sourceIds is not { Count: > 0 } || sourceIds.Contains(a.Definition.Id))
+            .ToList();
+
+        var warnings = new List<string>();
+        var remoteSearched = 0;
+        var remoteFailed = 0;
+
+        if (!string.IsNullOrEmpty(term) && enabled.Count > 0)
+        {
+            // Parallel search over all enabled sites; the caller cancels the previous search on new input.
+            var tasks = enabled.Select(async adapter =>
+            {
+                try
+                {
+                    var result = await adapter.SearchAsync(term, 30, cancellationToken).ConfigureAwait(false);
+                    return (Adapter: adapter, Result: result);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    return (Adapter: adapter, Result: new SourceSearchResult
+                    {
+                        SourceId = adapter.Definition.Id,
+                        Success = false,
+                        Supported = true,
+                        Message = ex.Message
+                    });
+                }
+            }).ToList();
+
+            var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+            var toStore = new List<ModItem>();
+            foreach (var (adapter, result) in results)
+            {
+                remoteSearched++;
+                if (!result.Success)
+                {
+                    remoteFailed++;
+                    warnings.Add($"{adapter.Definition.Name}: {result.Message ?? "поиск на сайте недоступен"}");
+                    continue;
+                }
+
+                if (!result.Supported && !string.IsNullOrWhiteSpace(result.Message))
+                {
+                    warnings.Add($"{adapter.Definition.Name}: {result.Message}");
+                }
+
+                toStore.AddRange(result.Items);
+            }
+
+            if (toStore.Count > 0)
+            {
+                await _catalog.UpsertManyAsync(toStore, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        var all = await _catalog.GetAllAsync(cancellationToken).ConfigureAwait(false);
+        IEnumerable<ModItem> candidates = all;
+        if (sourceIds is { Count: > 0 })
+        {
+            candidates = candidates.Where(i => sourceIds.Contains(i.SourceId));
+        }
+
+        var rankedItems = string.IsNullOrEmpty(term)
+            ? candidates.ToList()
+            : SmartMatcher.Rank(candidates, term).Select(s => s.Item).ToList();
+
+        var countBySource = all
+            .GroupBy(i => i.SourceId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+
+        return new CatalogSearchResult
+        {
+            Items = rankedItems,
+            TotalCached = all.Count,
+            RemoteSourcesSearched = remoteSearched,
+            RemoteSourcesFailed = remoteFailed,
+            CountBySource = countBySource,
+            Warnings = warnings
         };
     }
 
@@ -277,8 +523,14 @@ public sealed class CatalogService : ICatalogService
         }
 
         var enriched = await adapter.EnrichAsync(item, cancellationToken).ConfigureAwait(false);
-        if (!string.Equals(enriched.DownloadUrl, item.DownloadUrl, StringComparison.Ordinal) ||
-            !string.Equals(enriched.Author, item.Author, StringComparison.Ordinal))
+        var changed = !string.Equals(enriched.DownloadUrl, item.DownloadUrl, StringComparison.Ordinal) ||
+                      !string.Equals(enriched.Author, item.Author, StringComparison.Ordinal) ||
+                      !string.Equals(enriched.Description, item.Description, StringComparison.Ordinal) ||
+                      !string.Equals(enriched.Category, item.Category, StringComparison.Ordinal) ||
+                      enriched.PublishedAt != item.PublishedAt ||
+                      (enriched.Tags?.Count ?? 0) != (item.Tags?.Count ?? 0) ||
+                      (enriched.GalleryUrls?.Count ?? 0) != (item.GalleryUrls?.Count ?? 0);
+        if (changed)
         {
             await _catalog.UpsertAsync(enriched, cancellationToken).ConfigureAwait(false);
         }

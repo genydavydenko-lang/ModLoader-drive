@@ -2,9 +2,36 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="32,28,32,32" MaxWidth="900" HorizontalAlignment="Left">
+        <StackPanel Margin="32,28,32,32" MaxWidth="920" HorizontalAlignment="Left">
             <TextBlock Text="Настройки" Style="{StaticResource H1}"/>
-            <TextBlock Text="Расположение игры, источники и параметры каталога" Style="{StaticResource Caption}" Margin="0,6,0,20"/>
+            <TextBlock Text="Папка модов BeamNG.drive, расположение игры, источники и загрузки" Style="{StaticResource Caption}" Margin="0,6,0,20"/>
+
+            <!-- Mods folder -->
+            <Border Style="{StaticResource CardStyle}" Padding="20,18" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="Папка модов BeamNG.drive" Style="{StaticResource H2}"/>
+                    <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,12"
+                               Text="Приложение читает %LOCALAPPDATA%\BeamNG\BeamNG.drive.ini (параметр userFolder) и находит папку mods. Если параметра нет, используется стандартный путь. Все загрузки сохраняются прямо в эту папку."/>
+
+                    <Border Background="{StaticResource SurfaceAltBrush}" CornerRadius="8" Padding="14,12">
+                        <StackPanel>
+                            <TextBlock Text="Текущая папка модов" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}"/>
+                            <TextBlock Text="{Binding ModsPath}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0" Foreground="{StaticResource TextPrimaryBrush}"/>
+                            <TextBlock Text="{Binding ModsPathSource}" FontSize="12" Foreground="{StaticResource AccentBrush}" Margin="0,4,0,0"/>
+                            <TextBlock Text="{Binding UserFolderInfo}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                            <TextBlock Text="{Binding ModsCheckText}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,8,0,0" TextWrapping="Wrap"
+                                       Visibility="{Binding HasModsCheckText, Converter={StaticResource BoolToVisibility}}"/>
+                        </StackPanel>
+                    </Border>
+
+                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                        <Button Content="Открыть папку" Style="{StaticResource SecondaryButton}" Command="{Binding OpenModsFolderCommand}"/>
+                        <Button Content="Изменить путь…" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Command="{Binding BrowseModsFolderCommand}"/>
+                        <Button Content="Проверить" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" Command="{Binding CheckModsFolderCommand}"/>
+                        <Button Content="Сбросить на автоматический" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Command="{Binding ResetModsFolderCommand}"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
 
             <!-- Game location -->
             <Border Style="{StaticResource CardStyle}" Padding="20,18" Margin="0,0,0,16">
@@ -54,7 +81,7 @@
             <Border Style="{StaticResource CardStyle}" Padding="20,18" Margin="0,0,0,16">
                 <StackPanel>
                     <TextBlock Text="Источники" Style="{StaticResource H2}"/>
-                    <TextBlock Text="Отключённые источники не участвуют в обновлении каталога. Их кэш остаётся на диске."
+                    <TextBlock Text="Отключённые источники не участвуют в обновлении каталога и поиске. Их кэш остаётся на диске."
                                Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,12"/>
                     <ItemsControl ItemsSource="{Binding Sources}">
                         <ItemsControl.ItemTemplate>
@@ -66,15 +93,21 @@
                 </StackPanel>
             </Border>
 
-            <!-- Catalog -->
+            <!-- Catalog and downloads -->
             <Border Style="{StaticResource CardStyle}" Padding="20,18" Margin="0,0,0,16">
                 <StackPanel>
-                    <TextBlock Text="Каталог" Style="{StaticResource H2}"/>
+                    <TextBlock Text="Каталог и загрузки" Style="{StaticResource H2}"/>
                     <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
                         <TextBlock Text="Страниц с каждого источника при обновлении" VerticalAlignment="Center" Foreground="{StaticResource TextSecondaryBrush}"/>
                         <ComboBox Width="80" Margin="12,0,0,0" ItemsSource="{Binding PageOptions}" SelectedItem="{Binding SelectedPages, Mode=TwoWay}"/>
                     </StackPanel>
-                    <TextBlock Text="Одна страница — последние материалы сайта (обычно 9–15 модов). Больше страниц — больше времени на обновление."
+                    <TextBlock Text="Одна страница — последние материалы сайта. Следующие страницы подгружаются при прокрутке каталога."
+                               Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                        <TextBlock Text="Одновременных загрузок" VerticalAlignment="Center" Foreground="{StaticResource TextSecondaryBrush}"/>
+                        <ComboBox Width="80" Margin="12,0,0,0" ItemsSource="{Binding ParallelOptions}" SelectedItem="{Binding MaxParallelDownloads, Mode=TwoWay}"/>
+                    </StackPanel>
+                    <TextBlock Text="Остальные загрузки ждут в очереди. Лимит от 1 до 6."
                                Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0"/>
                 </StackPanel>
             </Border>

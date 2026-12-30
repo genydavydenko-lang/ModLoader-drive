@@ -33,12 +33,14 @@
                                    Visibility="{Binding HasDownloads, Converter={StaticResource BoolToVisibility}}"/>
                         <StackPanel Orientation="Horizontal">
                             <Button Content="Открыть" Style="{StaticResource SecondaryButton}" Padding="12,6"
+                                    ToolTip="Открыть страницу мода внутри ModLoader.drive"
                                     Command="{Binding DataContext.OpenCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                     CommandParameter="{Binding Item}"/>
                             <Button Content="Скачать" Style="{StaticResource PrimaryButton}" Padding="12,6" Margin="8,0,0,0"
+                                    ToolTip="Открыть окно браузера и скачать файл в папку mods"
                                     Command="{Binding DataContext.DownloadCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                     CommandParameter="{Binding Item}"/>
-                            <TextBlock Text="Ищем ссылку…" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" Margin="8,0,0,0"
+                            <TextBlock Text="Запуск…" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" Margin="8,0,0,0"
                                        VerticalAlignment="Center" Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}"/>
                         </StackPanel>
                     </DockPanel>
@@ -53,6 +55,9 @@
     </DataTemplate>
     <DataTemplate DataType="{x:Type vm:CatalogViewModel}">
         <views:CatalogPage/>
+    </DataTemplate>
+    <DataTemplate DataType="{x:Type vm:ModDetailsViewModel}">
+        <views:ModDetailsPage/>
     </DataTemplate>
     <DataTemplate DataType="{x:Type vm:SourcesViewModel}">
         <views:SourcesPage/>

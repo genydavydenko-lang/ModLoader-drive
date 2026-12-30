@@ -94,10 +94,21 @@ public static partial class ModsGamingParser
             author = HtmlHelpers.NullIfEmpty(HtmlHelpers.Normalize(authorMatch.Groups[1].Value));
         }
 
+        var description = HtmlHelpers.Normalize(
+            doc.QuerySelector(".full-text, .fullstory, #entrybody, .matfull, .vidmattxt")?.TextContent);
+        var gallery = HtmlHelpers.ExtractGalleryImages(
+            SiteRoot,
+            doc.QuerySelector(".full-text, .fullstory, #entrybody, .matfull, .vidmattxt, .screenshots, .gallery") ?? doc.Body);
+
         return new ModPageDetails
         {
             Author = author,
-            DownloadUrl = download
+            DownloadUrl = download,
+            Description = HtmlHelpers.NullIfEmpty(description),
+            Category = HtmlHelpers.NullIfEmpty(HtmlHelpers.Normalize(doc.QuerySelector(".vidmatcat, .path a:last-child")?.TextContent)),
+            PublishedAt = HtmlHelpers.ExtractPublishedAt(doc),
+            Tags = HtmlHelpers.ExtractTags(doc),
+            GalleryUrls = gallery
         };
     }
 }

@@ -3,7 +3,7 @@ param(
     [switch]$SkipTests
 )
 
-# Builds ModLoader.drive V0.0.1 for Windows x64 Release.
+# Builds ModLoader.drive V0.0.2 for Windows x64 Release.
 # By default the app is published self-contained: the target PC does not need .NET installed.
 # Use -FrameworkDependent to publish a smaller build that needs the .NET 8 Desktop Runtime.
 

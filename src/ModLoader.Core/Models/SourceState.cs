@@ -27,6 +27,12 @@ public sealed record SourceState
     public string? Message { get; init; }
     public DateTimeOffset? LastCheckedAt { get; init; }
     public int ItemCount { get; init; }
+
+    /// <summary>Number of catalog pages already loaded into the cache by the infinite catalog.</summary>
+    public int LoadedPages { get; init; }
+
+    /// <summary>True when the source reported another catalog page after the last loaded one.</summary>
+    public bool HasMorePages { get; init; }
 }
 
 /// <summary>Result of a source availability check.</summary>

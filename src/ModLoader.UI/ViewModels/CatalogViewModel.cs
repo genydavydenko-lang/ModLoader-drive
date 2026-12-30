@@ -43,7 +43,10 @@ public sealed class SortOption
     public string Name { get; }
 }
 
-/// <summary>The unified catalog page: refresh, search, filter, sort, open and download.</summary>
+/// <summary>
+/// The unified catalog page: refresh, infinite loading, smart search across all sources,
+/// filter, sort, open the mod page inside the app and start a real download.
+/// </summary>
 public sealed class CatalogViewModel : ObservableObject, IPageViewModel
 {
     private readonly ICatalogService _catalog;
@@ -53,6 +56,8 @@ public sealed class CatalogViewModel : ObservableObject, IPageViewModel
     private readonly IImageCacheService _images;
     private readonly ISourceRegistry _registry;
     private readonly MainViewModel _shell;
+    private readonly DownloadCoordinator _coordinator;
+    private readonly IUserPromptService _prompts;
     private readonly DispatcherTimer _searchDebounce;
 
     private CancellationTokenSource? _refreshCts;
@@ -61,9 +66,12 @@ public sealed class CatalogViewModel : ObservableObject, IPageViewModel
     private SourceFilterOption? _selectedSourceFilter;
     private SortOption? _selectedSort;
     private bool _isBusy;
+    private bool _isLoadingMore;
     private bool _isEmpty;
+    private bool _hasMore;
     private string _progressText = string.Empty;
     private string _statusText = string.Empty;
+    private string _loadMoreText = string.Empty;
 
     public CatalogViewModel(
         MainViewModel shell,
@@ -72,7 +80,9 @@ public sealed class CatalogViewModel : ObservableObject, IPageViewModel
         IBrowserLauncher browser,
         IDownloadRepository downloads,
         IImageCacheService images,
-        ISourceRegistry registry)
+        ISourceRegistry registry,
+        DownloadCoordinator coordinator,
+        IUserPromptService prompts)
     {
         _shell = shell;
         _catalog = catalog;
@@ -81,12 +91,14 @@ public sealed class CatalogViewModel : ObservableObject, IPageViewModel
         _downloads = downloads;
         _images = images;
         _registry = registry;
+        _coordinator = coordinator;
+        _prompts = prompts;
 
-        _searchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        _searchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
         _searchDebounce.Tick += async (_, _) =>
         {
             _searchDebounce.Stop();
-            await ReloadAsync();
+            await RunSearchAsync();
         };
 
         SortOptions = new List<SortOption>
@@ -108,6 +120,7 @@ public sealed class CatalogViewModel : ObservableObject, IPageViewModel
         OpenCommand = new RelayCommand(Open);
         DownloadCommand = new AsyncRelayCommand(p => DownloadAsync(p as ModItem));
         RetryFailedCommand = new RelayCommand(_ => _ = ReloadAsync());
+        LoadMoreCommand = new AsyncRelayCommand(_ => LoadMoreAsync());
     }
 
     public ObservableCollection<ModCardViewModel> Items { get; } = new();
@@ -127,6 +140,8 @@ public sealed class CatalogViewModel : ObservableObject, IPageViewModel
     public AsyncRelayCommand DownloadCommand { get; }
 
     public RelayCommand RetryFailedCommand { get; }
+
+    public AsyncRelayCommand LoadMoreCommand { get; }
 
     public string SearchText
     {
@@ -177,11 +192,49 @@ public sealed class CatalogViewModel : ObservableObject, IPageViewModel
         }
     }
 
+    public bool IsLoadingMore
+    {
+        get => _isLoadingMore;
+        private set
+        {
+            if (SetProperty(ref _isLoadingMore, value))
+            {
+                OnPropertyChanged(nameof(HasLoadMoreInfo));
+            }
+        }
+    }
+
     public bool IsEmpty
     {
         get => _isEmpty;
         private set => SetProperty(ref _isEmpty, value);
     }
+
+    public bool HasMore
+    {
+        get => _hasMore;
+        private set
+        {
+            if (SetProperty(ref _hasMore, value))
+            {
+                OnPropertyChanged(nameof(HasLoadMoreInfo));
+            }
+        }
+    }
+
+    public string LoadMoreText
+    {
+        get => _loadMoreText;
+        private set
+        {
+            if (SetProperty(ref _loadMoreText, value))
+            {
+                OnPropertyChanged(nameof(HasLoadMoreInfo));
+            }
+        }
+    }
+
+    public bool HasLoadMoreInfo => IsLoadingMore || !string.IsNullOrWhiteSpace(LoadMoreText);
 
     public string ProgressText
     {
@@ -252,6 +305,7 @@ public sealed class CatalogViewModel : ObservableObject, IPageViewModel
         _refreshCts = new CancellationTokenSource();
         IsBusy = true;
         StatusText = string.Empty;
+        LoadMoreText = string.Empty;
         ProgressText = "Подключение к источникам…";
 
         try
@@ -276,6 +330,7 @@ public sealed class CatalogViewModel : ObservableObject, IPageViewModel
 
             StatusText = string.Join(" · ", parts);
             ProgressText = string.Empty;
+            await UpdateHasMoreAsync();
             await _shell.NotifyDataChangedAsync();
         }
         catch (OperationCanceledException)
@@ -294,8 +349,8 @@ public sealed class CatalogViewModel : ObservableObject, IPageViewModel
         }
     }
 
-    /// <summary>Reads the cached items with the current search, filter and sort settings.</summary>
-    public async Task ReloadAsync()
+    /// <summary>Smart search with a fresh cancellation token: a new query cancels the previous search.</summary>
+    private async Task RunSearchAsync()
     {
         _queryCts?.Cancel();
         _queryCts?.Dispose();
@@ -304,38 +359,35 @@ public sealed class CatalogViewModel : ObservableObject, IPageViewModel
 
         try
         {
-            var query = new CatalogQuery
-            {
-                SearchText = SearchText,
-                Sort = SelectedSort?.Sort ?? CatalogSort.TitleAscending,
-                SourceIds = SelectedSourceFilter?.Id is { } sourceId
-                    ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) { sourceId }
-                    : null
-            };
+            var query = BuildQuery();
+            var sourceIds = query.SourceIds;
 
-            var result = await _catalog.QueryAsync(query, token);
-            if (token.IsCancellationRequested)
+            if (!string.IsNullOrWhiteSpace(SearchText))
             {
+                var search = await _catalog.SearchAsync(_settings.Current, SearchText, sourceIds, token);
+                if (token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                UpdateFilterCounts(search.CountBySource, search.TotalCached);
+                ApplyItems(search.Items);
+
+                var parts = new List<string>
+                {
+                    $"Найдено: {search.Items.Count}",
+                    $"поиск по источникам: {search.RemoteSourcesSearched - search.RemoteSourcesFailed} из {search.RemoteSourcesSearched}"
+                };
+                if (search.Warnings.Count > 0)
+                {
+                    parts.Add(string.Join("; ", search.Warnings));
+                }
+
+                StatusText = string.Join(" · ", parts);
                 return;
             }
 
-            UpdateFilterCounts(result.CountBySource, result.TotalCached);
-
-            Items.Clear();
-            foreach (var item in result.Items)
-            {
-                var card = new ModCardViewModel(item, SourceName(item.SourceId), _images);
-                Items.Add(card);
-                _ = card.EnsureImageAsync();
-            }
-
-            IsEmpty = Items.Count == 0;
-            if (!IsBusy)
-            {
-                StatusText = result.TotalCached == 0
-                    ? "Каталог пуст. Нажмите «Обновить каталог», чтобы получить моды с сайтов."
-                    : $"Показано материалов: {Items.Count} из {result.TotalCached} в локальном кэше";
-            }
+            await LoadCachedAsync(token);
         }
         catch (OperationCanceledException)
         {
@@ -343,7 +395,157 @@ public sealed class CatalogViewModel : ObservableObject, IPageViewModel
         }
         catch (Exception ex)
         {
-            StatusText = "Ошибка чтения каталога: " + ex.Message;
+            StatusText = "Ошибка поиска: " + ex.Message;
+        }
+    }
+
+    private CatalogQuery BuildQuery() =>
+        new()
+        {
+            SearchText = SearchText,
+            Sort = SelectedSort?.Sort ?? CatalogSort.TitleAscending,
+            SourceIds = SelectedSourceFilter?.Id is { } sourceId
+                ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) { sourceId }
+                : null
+        };
+
+    private async Task LoadCachedAsync(CancellationToken token)
+    {
+        var result = await _catalog.QueryAsync(BuildQuery(), token);
+        if (token.IsCancellationRequested)
+        {
+            return;
+        }
+
+        UpdateFilterCounts(result.CountBySource, result.TotalCached);
+        ApplyItems(result.Items);
+        IsEmpty = Items.Count == 0;
+
+        if (!IsBusy)
+        {
+            StatusText = result.TotalCached == 0
+                ? "Каталог пуст. Нажмите «Обновить каталог», чтобы получить моды с сайтов."
+                : $"Показано материалов: {Items.Count} из {result.TotalCached} в локальном кэше";
+        }
+    }
+
+    private void ApplyItems(IReadOnlyList<ModItem> items)
+    {
+        Items.Clear();
+        foreach (var item in items)
+        {
+            var card = new ModCardViewModel(item, SourceName(item.SourceId), _images);
+            Items.Add(card);
+            _ = card.EnsureImageAsync();
+        }
+
+        IsEmpty = Items.Count == 0;
+    }
+
+    /// <summary>Reads the cached items with the current search, filter and sort settings.</summary>
+    public async Task ReloadAsync()
+    {
+        _searchDebounce.Stop();
+        await RunSearchAsync();
+    }
+
+    private async Task UpdateHasMoreAsync()
+    {
+        try
+        {
+            var overviews = await _catalog.GetSourcesAsync(_settings.Current);
+            HasMore = overviews.Any(o => o.Enabled && o.HasAdapter && o.State.HasMorePages);
+            if (!HasMore && Items.Count > 0)
+            {
+                LoadMoreText = "Страницы источников закончились.";
+            }
+        }
+        catch
+        {
+            // The scroll state is not critical.
+        }
+    }
+
+    /// <summary>
+    /// Infinite catalog: loads the next page of every source that still has pages
+    /// and appends only new cards (no duplicates, the scroll position stays).
+    /// </summary>
+    public async Task LoadMoreAsync()
+    {
+        if (IsLoadingMore || IsBusy || !HasMore)
+        {
+            return;
+        }
+
+        IsLoadingMore = true;
+        LoadMoreText = "Загрузка следующих материалов…";
+        _queryCts?.Cancel();
+        _queryCts?.Dispose();
+        _queryCts = new CancellationTokenSource();
+        var token = _queryCts.Token;
+
+        try
+        {
+            var result = await _catalog.LoadNextPagesAsync(_settings.Current, token);
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
+
+            var cached = await _catalog.QueryAsync(BuildQuery(), token);
+            var existingKeys = new HashSet<string>(Items.Select(i => i.Item.Key), StringComparer.OrdinalIgnoreCase);
+            var added = 0;
+            foreach (var item in cached.Items)
+            {
+                if (!existingKeys.Add(item.Key))
+                {
+                    continue;
+                }
+
+                // New items go to the top according to the current sort: re-apply the full ordered list.
+                added++;
+            }
+
+            if (added > 0)
+            {
+                // Append only new cards: the scroll position and already visible cards stay in place.
+                foreach (var item in cached.Items)
+                {
+                    if (!existingKeys.Add(item.Key))
+                    {
+                        continue;
+                    }
+
+                    var card = new ModCardViewModel(item, SourceName(item.SourceId), _images);
+                    Items.Add(card);
+                    _ = card.EnsureImageAsync();
+                }
+            }
+
+            UpdateFilterCounts(cached.CountBySource, cached.TotalCached);
+            IsEmpty = Items.Count == 0;
+            StatusText = result.Message ?? $"Загружено новых материалов: {added}. Всего в кэше: {cached.TotalCached}";
+
+            var overviews = await _catalog.GetSourcesAsync(_settings.Current);
+            HasMore = overviews.Any(o => o.Enabled && o.HasAdapter && o.State.HasMorePages);
+            var failed = result.Results.Where(r => !r.Success).ToList();
+            LoadMoreText = !HasMore
+                ? failed.Count > 0
+                    ? "Загрузка следующих страниц остановлена из-за ошибки. Нажмите «Обновить каталог», чтобы повторить."
+                    : "Страницы источников закончились."
+                : string.Empty;
+        }
+        catch (OperationCanceledException)
+        {
+            // A new search replaced this load.
+        }
+        catch (Exception ex)
+        {
+            LoadMoreText = "Ошибка загрузки следующих материалов: " + ex.Message;
+        }
+        finally
+        {
+            IsLoadingMore = false;
         }
     }
 
@@ -362,23 +564,18 @@ public sealed class CatalogViewModel : ObservableObject, IPageViewModel
         }
     }
 
+    /// <summary>"Open" shows the full mod page inside ModLoader.drive with the embedded browser.</summary>
     private void Open(object? parameter)
     {
-        if (parameter is not ModItem item || string.IsNullOrWhiteSpace(item.Url))
+        if (parameter is not ModItem item)
         {
             return;
         }
 
-        StatusText = _browser.Open(item.Url)
-            ? $"Открыта страница модификации: {item.Title}"
-            : "Не удалось открыть браузер.";
+        _shell.OpenModDetails(item);
     }
 
-    /// <summary>
-    /// Opens the download page of the modification in the system browser.
-    /// When the direct link is unknown, the modification page is read once to find it;
-    /// if it is still unknown, the original page is opened.
-    /// </summary>
+    /// <summary>"Download" opens a new external browser window and starts the internal download.</summary>
     public async Task DownloadAsync(ModItem? item)
     {
         if (item is null)
@@ -387,62 +584,31 @@ public sealed class CatalogViewModel : ObservableObject, IPageViewModel
         }
 
         var card = Items.FirstOrDefault(c => string.Equals(c.Item.Key, item.Key, StringComparison.OrdinalIgnoreCase));
+        if (card is not null)
+        {
+            card.IsBusy = true;
+        }
 
-        if (string.IsNullOrWhiteSpace(item.DownloadUrl) && !string.IsNullOrWhiteSpace(item.Url))
+        StatusText = $"Открытие страницы загрузки и запуск обработки: {item.Title}…";
+        try
+        {
+            var job = await _coordinator.StartAsync(item);
+            StatusText = job is null
+                ? "Загрузка не запущена."
+                : $"Загрузка добавлена в очередь: {item.Title}. Прогресс — в разделе «Загрузки».";
+            await _shell.Downloads.ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Ошибка запуска загрузки: " + ex.Message;
+        }
+        finally
         {
             if (card is not null)
             {
-                card.IsBusy = true;
-            }
-
-            StatusText = $"Поиск ссылки на скачивание: {item.Title}…";
-            try
-            {
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
-                var enriched = await _catalog.EnrichAsync(item, cts.Token);
-                item = enriched;
-                card?.UpdateItem(enriched);
-            }
-            catch (Exception)
-            {
-                // The original page is still available as a fallback.
-            }
-            finally
-            {
-                if (card is not null)
-                {
-                    card.IsBusy = false;
-                }
+                card.IsBusy = false;
             }
         }
-
-        var url = item.EffectiveDownloadUrl;
-        if (string.IsNullOrWhiteSpace(url))
-        {
-            StatusText = "У этой модификации нет ссылки для открытия.";
-            return;
-        }
-
-        if (!_browser.Open(url))
-        {
-            StatusText = "Не удалось открыть браузер.";
-            return;
-        }
-
-        try
-        {
-            await _downloads.AddAsync(item.SourceId, item.ExternalId, item.Title, url);
-        }
-        catch
-        {
-            // History is optional; the browser window is already open.
-        }
-
-        StatusText = string.IsNullOrWhiteSpace(item.DownloadUrl)
-            ? $"Открыта страница модификации (прямая ссылка не найдена): {item.Title}"
-            : $"Открыта страница скачивания: {item.Title}";
-
-        _ = _shell.Downloads.ReloadAsync();
     }
 
     private string SourceName(string sourceId) => _registry.Find(sourceId)?.Name ?? sourceId;
