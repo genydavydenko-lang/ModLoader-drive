@@ -1,3 +1,4 @@
+using ModLoader.Automation;
 using ModLoader.Core.Abstractions;
 using ModLoader.Core.Models;
 using ModLoader.Sources.Adapters;
@@ -56,7 +57,7 @@ public static class SourceAdapterFactory
         {
             ModsGamingAdapter.Id => new ModsGamingAdapter(definition, factory()),
             STModsAdapter.Id => new STModsAdapter(definition, factory()),
-            ModLandAdapter.Id => new ModLandAdapter(definition, factory()),
+            ModLandAdapter.Id => new ModLandAdapter(definition, factory(), PlaywrightPageFetcher.FetchHtmlAsync),
             VGTimesAdapter.Id => new VGTimesAdapter(definition, factory()),
             _ => null
         };
