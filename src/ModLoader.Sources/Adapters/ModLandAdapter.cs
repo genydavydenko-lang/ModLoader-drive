@@ -1,3 +1,4 @@
+using ModLoader.Automation;
 using ModLoader.Core.Models;
 using ModLoader.Sources.Parsing;
 
@@ -12,15 +13,21 @@ public sealed class ModLandAdapter : SourceAdapterBase
 {
     public const string Id = ModLandParser.SourceId;
 
-    public ModLandAdapter(SourceDefinition definition, HttpClient http)
+    private readonly Func<Uri, CancellationToken, Task<string>>? _browserHtmlFetcher;
+
+    public ModLandAdapter(
+        SourceDefinition definition,
+        HttpClient http,
+        Func<Uri, CancellationToken, Task<string>>? browserHtmlFetcher = null)
         : base(definition, http)
     {
+        _browserHtmlFetcher = browserHtmlFetcher;
     }
 
     protected override async Task<SourceFetchResult> FetchCatalogCoreAsync(int page, CancellationToken cancellationToken)
     {
         var pageUri = ModLandParser.BuildPageUrl(Definition.FirstPageUri, page);
-        var html = await GetHtmlAsync(pageUri, cancellationToken).ConfigureAwait(false);
+        var html = await GetModLandHtmlAsync(pageUri, cancellationToken).ConfigureAwait(false);
         var parsed = ModLandParser.ParseCatalog(html, pageUri, DateTimeOffset.UtcNow);
 
         var message = parsed.Items.Count == 0
@@ -39,6 +46,32 @@ public sealed class ModLandAdapter : SourceAdapterBase
         };
     }
 
+    private async Task<string> GetModLandHtmlAsync(Uri uri, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await GetHtmlAsync(uri, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SourceRequestException ex) when (ex.Health == SourceHealth.Blocked && _browserHtmlFetcher is not null)
+        {
+            try
+            {
+                return await _browserHtmlFetcher(uri, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception browserException)
+            {
+                throw new SourceRequestException(
+                    SourceHealth.Blocked,
+                    $"ModLand отклонил HTTP-запрос, а Chromium не смог получить страницу: {browserException.Message}",
+                    errorKind: DiagnosticErrorKind.Cloudflare);
+            }
+        }
+    }
+
     protected override async Task<ModItem> EnrichCoreAsync(ModItem item, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(item.Url))
@@ -46,7 +79,7 @@ public sealed class ModLandAdapter : SourceAdapterBase
             return item;
         }
 
-        var html = await GetHtmlAsync(new Uri(item.Url), cancellationToken).ConfigureAwait(false);
+        var html = await GetModLandHtmlAsync(new Uri(item.Url), cancellationToken).ConfigureAwait(false);
         var details = ModLandParser.ParseDetails(html);
 
         return details.Apply(item);
