@@ -1,4 +1,3 @@
-using System.IO;
 using Microsoft.Playwright;
 using ModLoader.Core.Models;
 
@@ -141,6 +140,7 @@ public sealed class PlaywrightDownloadDriver : IDownloadPageDriver
 
     private void AttachEvents()
     {
+        ConfigurePage(_page);
         AttachPageEvents(_page);
 
         // Some download providers open the real download step in a popup. The old code
