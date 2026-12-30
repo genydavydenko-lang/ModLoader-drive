@@ -9,5 +9,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\ModLoader.Core\ModLoader.Core.csproj" />
+    <ProjectReference Include="..\ModLoader.Automation\ModLoader.Automation.csproj" />
   </ItemGroup>
 </Project>
