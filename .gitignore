@@ -1,0 +1,28 @@
+# Build output
+bin/
+obj/
+dist/
+artifacts/
+TestResults/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# IDE
+.vs/
+.idea/
+.vscode/
+*.swp
+
+# NuGet
+packages/
+*.nupkg
+
+# Local runtime data (never commit user data or secrets)
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+.env
+secrets.json

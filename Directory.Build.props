@@ -1,0 +1,13 @@
+<Project>
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>12.0</LangVersion>
+    <Version>0.0.1</Version>
+    <Product>ModLoader.drive</Product>
+    <Company>ModLoader.drive</Company>
+    <NeutralLanguage>ru-RU</NeutralLanguage>
+    <Deterministic>true</Deterministic>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+</Project>

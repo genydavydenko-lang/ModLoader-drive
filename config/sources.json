@@ -1,0 +1,36 @@
+{
+  "sources": [
+    {
+      "id": "modsgaming",
+      "name": "ModsGaming",
+      "baseUrl": "https://modsgaming.ru/",
+      "catalogUrl": "https://modsgaming.ru/load/beamng_drive/35-3",
+      "enabled": true,
+      "description": "Моды BeamNG.drive на modsgaming.ru"
+    },
+    {
+      "id": "stmods",
+      "name": "STMods",
+      "baseUrl": "https://stmods.org/",
+      "catalogUrl": "https://stmods.org/beamng_drive/mods/",
+      "enabled": true,
+      "description": "Моды BeamNG.drive на stmods.org"
+    },
+    {
+      "id": "modland",
+      "name": "ModLand",
+      "baseUrl": "https://www.modland.net/",
+      "catalogUrl": "https://www.modland.net/beamng.drive-mods/search/r/t",
+      "enabled": true,
+      "description": "Моды BeamNG.drive на modland.net"
+    },
+    {
+      "id": "vgtimes",
+      "name": "VGTimes",
+      "baseUrl": "https://vgtimes.ru/",
+      "catalogUrl": "https://vgtimes.ru/games/beamng.drive/files/mods-skins/",
+      "enabled": true,
+      "description": "Моды и скины BeamNG.drive на vgtimes.ru"
+    }
+  ]
+}
