@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, fix/v0.0.3-browser-catalog-modland ]
   pull_request:
   workflow_dispatch:
 
