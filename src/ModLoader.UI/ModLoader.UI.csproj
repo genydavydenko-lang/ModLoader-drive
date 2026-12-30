@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <RootNamespace>ModLoader.UI</RootNamespace>
+    <AssemblyName>ModLoader.drive</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <SatelliteResourceLanguages>ru;en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="SkiaSharp" Version="3.119.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ModLoader.Core\ModLoader.Core.csproj" />
+    <ProjectReference Include="..\ModLoader.Sources\ModLoader.Sources.csproj" />
+    <ProjectReference Include="..\ModLoader.Catalog\ModLoader.Catalog.csproj" />
+    <ProjectReference Include="..\ModLoader.Database\ModLoader.Database.csproj" />
+    <ProjectReference Include="..\ModLoader.Settings\ModLoader.Settings.csproj" />
+    <ProjectReference Include="..\ModLoader.Browser\ModLoader.Browser.csproj" />
+    <ProjectReference Include="..\ModLoader.GameDetection\ModLoader.GameDetection.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\config\sources.json" Link="config\sources.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
