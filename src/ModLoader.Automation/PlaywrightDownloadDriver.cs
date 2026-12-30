@@ -208,6 +208,8 @@ public sealed class PlaywrightDownloadDriver : IDownloadPageDriver
     {
         cancellationToken.ThrowIfCancellationRequested();
         _fileUrl = null;
+        _lastContentType = null;
+        _lastContentDisposition = null;
         try
         {
             await _page.GotoAsync(url, new PageGotoOptions
