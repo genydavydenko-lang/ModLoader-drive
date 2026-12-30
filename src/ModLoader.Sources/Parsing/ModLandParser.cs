@@ -41,7 +41,8 @@ public static partial class ModLandParser
         {
             var url = HtmlHelpers.ResolveUrl(pageUri, anchor.GetAttribute("href"));
             if (url is null || !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
-                !uri.Host.EndsWith("modland.net", StringComparison.OrdinalIgnoreCase) ||
+                !(uri.Host.Equals("modland.net", StringComparison.OrdinalIgnoreCase) ||
+                  uri.Host.EndsWith(".modland.net", StringComparison.OrdinalIgnoreCase)) ||
                 !TryGetItemId(uri, out var externalId) || seen.Contains(uri.GetLeftPart(UriPartial.Path)))
             {
                 continue;
