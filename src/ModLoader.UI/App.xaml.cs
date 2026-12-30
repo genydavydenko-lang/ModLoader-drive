@@ -79,7 +79,6 @@ public partial class App : Application
                 settingsService,
                 pathResolver,
                 prompts,
-                browserLauncher,
                 downloadRepository,
                 registry,
                 adapters,
