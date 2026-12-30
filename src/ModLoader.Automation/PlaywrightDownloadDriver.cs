@@ -1,3 +1,4 @@
+using System.IO;
 using Microsoft.Playwright;
 using ModLoader.Core.Models;
 
@@ -35,10 +36,9 @@ public sealed class PlaywrightDownloadDriver : IDownloadPageDriver
     private readonly IPlaywright _playwright;
     private readonly IBrowser _browser;
     private readonly IBrowserContext _context;
-    private readonly IPage _page;
+    private IPage _page;
     private readonly PlaywrightDriverOptions _options;
     private readonly string _userAgent;
-    private readonly List<IPage> _popups = new();
 
     private string? _fileUrl;
     private string? _lastContentType;
@@ -72,6 +72,7 @@ public sealed class PlaywrightDownloadDriver : IDownloadPageDriver
 
         try
         {
+            await PlaywrightBrowserInstaller.EnsureInstalledAsync(cancellationToken).ConfigureAwait(false);
             playwright = await Playwright.CreateAsync().ConfigureAwait(false);
             browser = await LaunchWithFallbackAsync(playwright, options.Headed).ConfigureAwait(false);
 
@@ -115,46 +116,36 @@ public sealed class PlaywrightDownloadDriver : IDownloadPageDriver
 
     private static async Task<IBrowser> LaunchWithFallbackAsync(IPlaywright playwright, bool headed)
     {
-        var attempts = new (string? Channel, string Name)[]
+        try
         {
-            ("msedge", "Microsoft Edge"),
-            ("chrome", "Google Chrome"),
-            (null, "Chromium Playwright")
-        };
-
-        Exception? last = null;
-        foreach (var (channel, name) in attempts)
-        {
-            try
+            // Always launch the app-managed Playwright Chromium. Never borrow Edge/Chrome
+            // installed by the user, and never fall back to the system browser.
+            return await playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions
             {
-                var launchOptions = new BrowserTypeLaunchOptions
+                Headless = !headed,
+                Args = new[]
                 {
-                    Headless = !headed,
-                    Channel = channel,
-                    Args = new[] { "--disable-blink-features=AutomationControlled", "--no-first-run", "--disable-popup-blocking" }
-                };
-
-                return await playwright.Chromium.LaunchAsync(launchOptions).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                last = ex;
-            }
+                    "--disable-blink-features=AutomationControlled",
+                    "--no-first-run",
+                    "--disable-popup-blocking",
+                    "--disable-features=Translate"
+                }
+            }).ConfigureAwait(false);
         }
-
-        throw new PlaywrightBrowserUnavailableException(
-            "Не найден браузер для автоматизации (Edge, Chrome или Chromium). Установите Microsoft Edge или Google Chrome.", last);
+        catch (Exception ex)
+        {
+            throw new PlaywrightBrowserUnavailableException(
+                "Не удалось запустить отдельный Chromium ModLoader.drive. Проверьте установку браузера и свободное место на диске.", ex);
+        }
     }
 
     private void AttachEvents()
     {
-        _page.Response += (_, response) => HandleResponse(response);
-        _page.Download += (_, download) =>
-        {
-            _fileUrl = download.Url;
-            _ = download.CancelAsync();
-        };
+        AttachPageEvents(_page);
 
+        // Some download providers open the real download step in a popup. The old code
+        // closed every popup immediately, destroying the page before the resolver could
+        // inspect or click its download button.
         _context.Page += (_, popup) =>
         {
             if (ReferenceEquals(popup, _page))
@@ -162,13 +153,25 @@ public sealed class PlaywrightDownloadDriver : IDownloadPageDriver
                 return;
             }
 
-            // Popups/ads opened by download pages are closed automatically.
-            lock (_popups)
-            {
-                _popups.Add(popup);
-            }
+            _page = popup;
+            ConfigurePage(popup);
+            AttachPageEvents(popup);
+        };
+    }
 
-            _ = popup.CloseAsync();
+    private void ConfigurePage(IPage page)
+    {
+        page.SetDefaultTimeout(10_000);
+        page.SetDefaultNavigationTimeout((float)_options.NavigationTimeout.TotalMilliseconds);
+    }
+
+    private void AttachPageEvents(IPage page)
+    {
+        page.Response += (_, response) => HandleResponse(response);
+        page.Download += (_, download) =>
+        {
+            _fileUrl = download.Url;
+            _ = download.CancelAsync();
         };
     }
 
