@@ -217,6 +217,30 @@ public class ModLandTests
     }
 
     [Fact]
+    public void ParseCatalog_SlugOnlyItemLinks_ExtractsMultipleItemsAndSkipsDuplicateAnchors()
+    {
+        const string html = """
+            <html><body>
+              <div class="mod-item">
+                <a href="/beamng.drive-mods/vehicles/beamng-coupe"><img src="/img/coupe.jpg" alt=""></a>
+                <a href="/beamng.drive-mods/vehicles/beamng-coupe">BeamNG Coupe</a>
+              </div>
+              <article class="mod-item">
+                <a href="/beamng.drive-mods/trucks/modern-truck-pack.html">Modern Truck Pack</a>
+              </article>
+              <a class="next" href="/beamng.drive-mods/search/r/t?page=2">Next</a>
+            </body></html>
+            """;
+
+        var page = ModLandParser.ParseCatalog(html, ListUri, DateTimeOffset.UtcNow);
+
+        Assert.Equal(2, page.Items.Count);
+        Assert.Equal(new[] { "beamng-coupe", "modern-truck-pack" }, page.Items.Select(i => i.ExternalId));
+        Assert.Equal(2, page.Items.Select(i => i.Url).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.True(page.HasNextPage);
+    }
+
+    [Fact]
     public async Task Adapter_OnHttpError_ReportsError()
     {
         var handler = new StubHttpHandler(500, "<html><body>Server error</body></html>");
