@@ -23,9 +23,8 @@ public sealed class PlaywrightDriverOptions
 }
 
 /// <summary>
-/// Real browser driver on Playwright. Uses the installed Microsoft Edge or Google Chrome first
-/// (no 150 MB browser download), then the Playwright-bundled Chromium.
-/// It watches responses and download events to capture the final file URL.
+/// Real browser driver on the app-managed Playwright Chromium installation.
+/// It watches the active page, popup pages, responses and download events to capture the final file URL.
 /// </summary>
 public sealed class PlaywrightDownloadDriver : IDownloadPageDriver
 {
