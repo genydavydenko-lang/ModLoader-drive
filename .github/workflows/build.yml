@@ -19,7 +19,7 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: Restore
-        run: dotnet restore ModLoader.drive.sln
+        run: dotnet restore ModLoader.drive.sln -r win-x64
 
       - name: Unit tests (offline)
         run: dotnet test tests/ModLoader.Tests/ModLoader.Tests.csproj -c Release --no-restore
