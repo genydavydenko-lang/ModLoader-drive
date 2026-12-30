@@ -19,7 +19,6 @@ public sealed class DownloadCoordinator
     private readonly ISettingsService _settings;
     private readonly IBeamNgPathResolver _paths;
     private readonly IUserPromptService _prompts;
-    private readonly IBrowserLauncher _browser;
     private readonly IDownloadRepository _history;
     private readonly ISourceRegistry _registry;
     private readonly IReadOnlyList<IModSource> _adapters;
@@ -30,7 +29,6 @@ public sealed class DownloadCoordinator
         ISettingsService settings,
         IBeamNgPathResolver paths,
         IUserPromptService prompts,
-        IBrowserLauncher browser,
         IDownloadRepository history,
         ISourceRegistry registry,
         IEnumerable<IModSource> adapters,
@@ -40,7 +38,6 @@ public sealed class DownloadCoordinator
         _settings = settings;
         _paths = paths;
         _prompts = prompts;
-        _browser = browser;
         _history = history;
         _registry = registry;
         _adapters = adapters.ToList();
