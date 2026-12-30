@@ -217,6 +217,42 @@ public class ModLandTests
     }
 
     [Fact]
+    public async Task Adapter_OnHttp403_UsesInjectedBrowserFetcher()
+    {
+        const string html = """
+            <html><body>
+              <article class="mod-item">
+                <a href="/beamng.drive-mods/vehicles/beamng-coupe.html">BeamNG Coupe</a>
+              </article>
+            </body></html>
+            """;
+        var handler = new StubHttpHandler(403, Fixtures.Load("modland_blocked.html"));
+        var definition = new ModLoader.Core.Models.SourceDefinition
+        {
+            Id = ModLandParser.SourceId,
+            Name = "ModLand",
+            BaseUrl = "https://www.modland.net/",
+            CatalogUrl = ListUri.AbsoluteUri
+        };
+        var browserCalls = 0;
+        var adapter = new ModLoader.Sources.Adapters.ModLandAdapter(
+            definition,
+            StubHttpHandler.CreateClient(handler),
+            (uri, ct) =>
+            {
+                browserCalls++;
+                return Task.FromResult(html);
+            });
+
+        var result = await adapter.FetchCatalogAsync(1);
+
+        Assert.True(result.Success);
+        Assert.Equal(1, browserCalls);
+        Assert.Single(result.Items);
+        Assert.Equal("beamng-coupe", result.Items[0].ExternalId);
+    }
+
+    [Fact]
     public void ParseCatalog_SlugOnlyItemLinks_ExtractsMultipleItemsAndSkipsDuplicateAnchors()
     {
         const string html = """
