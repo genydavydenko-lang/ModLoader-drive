@@ -6,8 +6,8 @@ namespace ModLoader.Sources.Adapters;
 
 /// <summary>
 /// Adapter for https://www.modland.net/beamng.drive-mods/search/r/t.
-/// The site can refuse automated access with a Cloudflare firewall (HTTP 403).
-/// In that case the adapter reports <see cref="SourceHealth.Blocked"/> and does not try to bypass the protection.
+/// If plain HTTP is blocked, the adapter retries page retrieval in the app-managed Chromium.
+/// CAPTCHA/Cloudflare challenges are reported as blocked and are never bypassed.
 /// </summary>
 public sealed class ModLandAdapter : SourceAdapterBase
 {
