@@ -9,9 +9,9 @@ using ModLoader.Downloads;
 namespace ModLoader.UI.Services;
 
 /// <summary>
-/// Connects the UI, the browser automation and the DownloadManager:
-/// enriches the item, opens the external browser window, resolves the page through Playwright
-/// (or the HTTP fallback) and hands the file URL to the internal download manager.
+/// Connects the UI, the app-managed Playwright Chromium automation and the DownloadManager:
+/// enriches the item, resolves the page in its dedicated browser window and hands the file URL
+/// to the internal download manager.
 /// </summary>
 public sealed class DownloadCoordinator
 {
@@ -47,8 +47,7 @@ public sealed class DownloadCoordinator
     public DownloadManager Manager => _manager;
 
     /// <summary>
-    /// Starts a download: opens the external browser in a new window at the found link,
-    /// then starts the intelligent page processing and internal download.
+    /// Starts a download job. The dedicated Playwright Chromium window is created by the resolver.
     /// </summary>
     public async Task<DownloadProgress?> StartAsync(ModItem item, bool openExternalWindow = true)
     {
@@ -113,9 +112,7 @@ public sealed class DownloadCoordinator
             FileNameHint = info.FileNameHint ?? working.Title
         };
 
-        // Download processing is performed in the dedicated Playwright Chromium window.
-        // Do not launch the user's default browser as a second, unrelated window.
-
+        // The dedicated Playwright Chromium window is created by ResolveAsync.
         var request = new DownloadRequest
         {
             SourceId = working.SourceId,
