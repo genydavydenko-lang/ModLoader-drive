@@ -84,7 +84,7 @@ public partial class App : Application
                 adapters,
                 _downloadManager);
 
-            // DownloadManager resolves page-based downloads through the coordinator (Playwright or HTTP fallback).
+            // DownloadManager resolves page-based downloads through the dedicated Playwright Chromium window.
             _downloadManager.SetResolver(coordinator.ResolveAsync);
 
             _mainViewModel = new MainViewModel(
